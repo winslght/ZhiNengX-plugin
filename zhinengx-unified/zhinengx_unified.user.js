@@ -1215,7 +1215,7 @@
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.3.2', modifiedAt: '2026-11-21 12:16:19' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.1', modifiedAt: '2026-11-21 19:03:35' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -2911,6 +2911,9 @@
         function setupCopyProblemHandler() {
             const BUTTON_ID = 'znx-copy-problem-btn';
             const OPTION_CONTENT_SELECTOR = '._1k3mGSmTcEeUJoNkx42TGU';
+            const STEM_CONTENT_SELECTOR = '._2oaHGiIP00g_4hrsNR2dgf';
+            const PROBLEM_FIGURE_SELECTOR = 'img._3EMvmkiprk0UoW2U8dG3fS';
+            const SOLUTION_FIGURE_SELECTOR = 'img._3LMsr70yfivIOpoSftZdZM, img._1XNy9q34kL_KYN7_z2MPmp';
             let isCapsuleExpanded = false;
             let capsuleTimer = null;
 
@@ -3041,11 +3044,22 @@
                 return sources;
             };
 
+            const withSiblingFigures = (content, figureSelector) => {
+                const group = document.createElement('div');
+                const siblings = content.parentElement ? Array.from(content.parentElement.children) : [content];
+                siblings.forEach(node => {
+                    if (node === content || (node.matches(figureSelector) && node.getAttribute('src')?.trim())) {
+                        group.appendChild(node.cloneNode(true));
+                    }
+                });
+                return group;
+            };
+
             const getTrainingOptionContent = (label) => {
-                // 正文与选中/判题状态图标并列，只把正文交给内容转换器。
                 const content = label.querySelector(OPTION_CONTENT_SELECTOR);
                 if (!content) throw new Error('未找到选项正文');
-                return content;
+                // 站点在正文旁渲染可选配图，无 src 的并列 img 是正常占位。
+                return withSiblingFigures(content, PROBLEM_FIGURE_SELECTOR);
             };
 
             const extractPureProblemMarkdown = (problemContainerEl) => {
@@ -3055,14 +3069,16 @@
                     return '';
                 }
 
-                // 题干正文与收藏等控件并列，优先在正文内提取公式和题图。
-                const stemEl = problemContainerEl.querySelector('._2oaHGiIP00g_4hrsNR2dgf') ||
+                // 题干正文与配图并列，只组合正向识别的题图，不收集收藏等控件。
+                const stemEl = problemContainerEl.querySelector(STEM_CONTENT_SELECTOR) ||
                                problemContainerEl.querySelector('div[name="ProblemItemElement"]') ||
                                problemContainerEl.querySelector('div[class*="_3saCwwTEZwjVS61OHwIkcP"]') ||
                                problemContainerEl.querySelector('div[class*="ProblemItem"]');
 
                 const trainingOptions = { training: true, mathJaxTex: readMathJaxTex() };
-                const stemText = extractContentMarkdown(stemEl || problemContainerEl, trainingOptions);
+                const stemContent = stemEl?.matches(STEM_CONTENT_SELECTOR)
+                    ? withSiblingFigures(stemEl, PROBLEM_FIGURE_SELECTOR) : stemEl || problemContainerEl;
+                const stemText = extractContentMarkdown(stemContent, trainingOptions);
 
                 // 2. 正向靶向定位【选择题选项 DOM】按物理 Y 轴位置升序排列
                 const choiceLetters = ['A', 'B', 'C', 'D', 'E'];
@@ -3190,7 +3206,7 @@
                     (display || visual || math).replaceWith(document.createTextNode(markdown));
                 });
                 clone.querySelectorAll('img').forEach(image => {
-                    const source = image.getAttribute('src');
+                    const source = image.getAttribute('src')?.trim();
                     if (!source) throw new Error('题图尚未加载，请稍后重试');
                     const url = new URL(source, document.baseURI);
                     if (!['https:', 'http:', 'data:'].includes(url.protocol) || (url.protocol === 'data:' && !url.href.startsWith('data:image/'))) {
@@ -3268,7 +3284,7 @@
                         }
                         try {
                             const questionText = extractContentMarkdown(question);
-                            const solutionText = extractContentMarkdown(solution);
+                            const solutionText = extractContentMarkdown(withSiblingFigures(solution, SOLUTION_FIGURE_SELECTOR));
                             if (!questionText || !solutionText) {
                                 showToast('题目或解析内容为空，请等待加载完成', true);
                                 return;

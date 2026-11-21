@@ -17,6 +17,93 @@ const origin = 'https://replay.invalid';
 const html = '<div id="root"><div class="MuiTabs-flexContainer"><button id="modulePageTabs历史">历史</button></div></div>';
 const outputs = {};
 
+async function verifySiblingFigures(browser) {
+    const start = unified.indexOf('function setupCopyProblemHandler()');
+    const end = unified.indexOf('// ==========================================', start);
+    const shared = unified.slice(unified.indexOf('function isDarkModeActive'), unified.indexOf('function onDomReady'));
+    const copyModule = shared + '\n' + unified.slice(start, end) + '\nsetupCopyProblemHandler();';
+    const page = await browser.newPage();
+    await page.route('**/*', route => {
+        const url = route.request().url();
+        if (url === origin + '/') return route.fulfill({contentType:'text/html;charset=utf-8', body:fixture});
+        if (url === origin + '/copy-module.js') return route.fulfill({contentType:'text/javascript', body:copyModule});
+        return route.abort();
+    });
+    const liveContent = () => page.locator('[name="ProblemItemElement"]').evaluate(element => {
+        const clone = element.cloneNode(true);
+        clone.querySelector('#znx-problem-tools-bar')?.remove();
+        return clone.innerHTML;
+    });
+    try {
+        for (const dark of [false, true]) {
+            await page.goto(origin);
+            if (dark) await page.locator('#theme').click();
+            await page.locator('.jumbotron').evaluate((element, markup) => {
+                fixtures.replaceChildren();
+                element.outerHTML = markup;
+            }, fixtureText('training-figures.html'));
+            await page.locator('#znx-copy-problem-btn').waitFor();
+            const before = await liveContent();
+            let expected;
+            for (const mode of ['api', 'exec', 'manual']) {
+                await page.evaluate(mode => { testState.mode = mode; testState.clipboard = ''; }, mode);
+                await page.locator('#znx-copy-problem-btn').click();
+                const result = mode === 'manual' ? await page.locator('#znx-copy-modal textarea').inputValue() :
+                    await page.evaluate(() => testState.clipboard);
+                assert.match(result, /中文题干：比较/);
+                assert.ok(result.includes('$x+1$') && result.includes('$\\sqrt{y}$') && result.includes('$$\n\\int_0^1 x\\,dx\n$$'), result);
+                assert.doesNotMatch(result, /不应重复|sqrt\(y\)|收藏|显示有问题|bookmark-control|tool-control/);
+                for (const image of ['inline-figure.png', 'stem-figure.png', 'choice-inline.png', 'choice-a.png', 'choice-b.png']) {
+                    assert.equal(result.split(image).length - 1, 1, image + ' must be copied exactly once');
+                }
+                assert.match(result, /A\. !\[纯图选项\][\s\S]+B\. 图文选项[\s\S]+C\. 无图选项 \$\\frac\{1\}\{2\}\$/);
+                if (expected) assert.equal(result, expected, 'clipboard fallbacks must retain identical Chinese, formulas and images');
+                expected = result;
+                if (mode === 'manual') await page.locator('#znx-modal-close-btn').click();
+                assert.equal(await liveContent(), before, 'copy must not change the live question, figure or option DOM');
+            }
+            await page.evaluate(() => { testState.mode = 'api'; });
+            for (const emptySource of [null, '', '   ']) {
+                await page.locator('#choiceButtonC > img').evaluate((image, value) => {
+                    if (value === null) image.removeAttribute('src'); else image.setAttribute('src', value);
+                }, emptySource);
+                await page.locator('#znx-copy-problem-btn').click();
+                assert.equal(await page.evaluate(() => testState.clipboard), expected, 'empty sibling figure placeholders must not alter content');
+            }
+            await page.locator('#choiceButtonA > img').evaluate(image => image.setAttribute('src', 'javascript:alert(1)'));
+            await page.evaluate(() => { testState.clipboard = 'unchanged'; });
+            await page.locator('#znx-copy-problem-btn').click();
+            assert.equal(await page.evaluate(() => testState.clipboard), 'unchanged', 'unsupported sibling image URL must fail clearly');
+            await page.evaluate(() => {
+                document.querySelector('#choiceButtonB ._1k3mGSmTcEeUJoNkx42TGU').textContent = '普通选项';
+                document.querySelector('[name="ProblemItemElement"]').querySelectorAll('img').forEach(image => image.remove());
+            });
+            await page.locator('#znx-copy-problem-btn').click();
+            assert.doesNotMatch(await page.evaluate(() => testState.clipboard), /!\[/, 'questions without figures remain valid');
+            for (const figureClass of ['_3LMsr70yfivIOpoSftZdZM', '_1XNy9q34kL_KYN7_z2MPmp']) {
+                await page.evaluate(figureClass => {
+                    fixtures.replaceChildren();
+                    const dialog = makeDialog('<div><div>弹窗原题<img src="/modal-question.png" alt="原题图"></div><br>' +
+                        '<div>A. 文字选项 <math><mfrac><mn>1</mn><mn>2</mn></mfrac></math></div><div>B. 无图选项</div></div>',
+                        '<p>解析 <math><mi>x</mi></math></p>');
+                    const solution = dialog.querySelector('#solution');
+                    solution.insertAdjacentHTML('afterend', '<img class="' + figureClass + '" src="/solution-figure.png" alt="解析图"><img class="' + figureClass + '"><button><img src="/modal-control.png">收藏</button>');
+                }, figureClass);
+                await page.locator('[data-znx-copy-solution]').click();
+                const result = await page.evaluate(() => testState.clipboard);
+                assert.ok(result.includes('![原题图](' + origin + '/modal-question.png)'));
+                assert.match(result, /A\. 文字选项 \$\\frac\{1\}\{2\}\$[\s\S]+B\. 无图选项/);
+                assert.ok(result.includes('## 解析\n\n解析 $x$') && result.includes('![解析图](' + origin + '/solution-figure.png)'));
+                assert.doesNotMatch(result, /modal-control|收藏/);
+                assert.equal(await page.locator('#solution math').count(), 1, 'solution formula DOM must remain intact');
+            }
+        }
+        console.log('Sibling stem/option/solution figures, image-only choices, empty placeholders, visual order, mixed formulas, Chinese and three copy tiers OK');
+    } finally {
+        await page.close();
+    }
+}
+
 async function verifyVersionBadge(browser) {
     const devBuild = unified.match(/const DEV_BUILD = \{ version: '([^']+)', modifiedAt: '([^']+)' \};/);
     const releaseSource = devBuild ? unified.replace(devBuild[0], 'const DEV_BUILD = null;') : unified;
@@ -238,7 +325,7 @@ async function run(browser, variant) {
         assert.match(training, /A\. 甲[\s\S]+B\. 乙/);
         assert.equal(await cp.locator('.jumbotron').innerHTML(), trainingDom, 'copy must preserve the live option controls and formulas');
         await cp.evaluate(() => {
-            document.querySelectorAll('label > img').forEach(image => { image.src = '/choice-status.png'; });
+            document.querySelectorAll('label > img').forEach(image => { image.src = '/choice-figure.png'; });
             const image = document.createElement('img');
             image.src = '/option-figure.png';
             image.alt = '选项题图';
@@ -247,7 +334,8 @@ async function run(browser, variant) {
         await cp.locator('#znx-copy-problem-btn').click();
         const withFigure = await cp.evaluate(() => testState.clipboard);
         assert.ok(withFigure.includes('![选项题图](' + origin + '/option-figure.png)'));
-        assert.doesNotMatch(withFigure, /choice-status\.png|favStar|\/star\.png/);
+        assert.equal((withFigure.match(/choice-figure\.png/g) || []).length, 2, 'each sibling option figure must be retained');
+        assert.doesNotMatch(withFigure, /favStar|\/star\.png/);
         for (const unavailable of ['figure', 'content']) {
             await cp.evaluate(kind => {
                 const content = document.querySelector('#choiceButtonA ._1k3mGSmTcEeUJoNkx42TGU');
@@ -264,6 +352,7 @@ async function run(browser, variant) {
             }, unavailable);
         }
         await cp.evaluate(() => {
+            document.querySelectorAll('label > img').forEach(image => image.removeAttribute('src'));
             document.querySelector('._2oaHGiIP00g_4hrsNR2dgf').innerHTML =
                 '比较下列各式 <span id="stem-math-Frame" class="MathJax_SVG" data-mathml="<math><mi>x</mi></math>"></span>。';
             document.querySelector('#choiceButtonA ._1k3mGSmTcEeUJoNkx42TGU').innerHTML =
@@ -449,6 +538,7 @@ async function verifyMigration(browser) {
         await verifyMigration(browser);
         await run(browser,'baseline');
         await run(browser,'unified');
+        await verifySiblingFigures(browser);
         const todaySection = /^### 今天\n\n[\s\S]+?(?=^### 本周\n)/m;
         const restoredToday = outputs.unified.match(todaySection)?.[0];
         assert.ok(restoredToday?.split('\n').some(line=>line.startsWith('| ') && /\+\d+\.\d{2}/.test(line)),
