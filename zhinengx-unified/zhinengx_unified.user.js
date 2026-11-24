@@ -1215,7 +1215,7 @@
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.1', modifiedAt: '2026-11-21 19:03:35' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.4', modifiedAt: '2026-11-24 16:51:36' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -1412,6 +1412,28 @@
                 }
                 .MuiDialog-paper[data-znx-finish-test-dialog] {
                     background: rgba(${glassRgb}, 0.65) !important;
+                }
+
+                /* 本轮训练归纳卡与成果/笔记弹窗：让壁纸透过指定表面。 */
+                #root [data-znx-training-recap-shell] {
+                    background: transparent !important;
+                }
+                #root [data-znx-training-recap-card] {
+                    background: rgba(${glassRgb}, 0.5) !important;
+                    backdrop-filter: blur(10px) !important;
+                    -webkit-backdrop-filter: blur(10px) !important;
+                    border: 1px solid rgba(255, 255, 255, 0.3) !important;
+                    border-radius: 12px !important;
+                }
+                .MuiDialog-paper[data-znx-training-task-dialog] {
+                    background: rgba(${glassRgb}, 0.65) !important;
+                    backdrop-filter: blur(20px) !important;
+                    -webkit-backdrop-filter: blur(20px) !important;
+                }
+                .MuiDialog-paper[data-znx-training-task-dialog] > .MuiDialogTitle-root,
+                .MuiDialog-paper[data-znx-training-task-dialog] > .MuiDialogContent-root,
+                .MuiDialog-paper[data-znx-training-task-dialog] > .MuiDialogActions-root {
+                    background: transparent !important;
                 }
 
                 /* E. 做题面板 Bootstrap (opacity: 0.5, blur: 10px) */
@@ -1778,6 +1800,28 @@
             });
         }
 
+        function markTrainingTaskSurfaces() {
+            const shells = new Set();
+            document.querySelectorAll('#root .ItuNqoKx0AHwZ4oyhli0G').forEach(card => {
+                const content = card.querySelector('._3UKrdsn_MVrVP3ikIA3KeJ');
+                const matches = !!content && /理解归纳在笔记里/.test(content.textContent);
+                card.toggleAttribute('data-znx-training-recap-card', matches);
+                const shell = card.closest('._1OqlLiE-C2ze43rNGNzdNy');
+                if (matches && shell) shells.add(shell);
+            });
+            document.querySelectorAll('[data-znx-training-recap-shell]').forEach(shell => {
+                if (!shells.has(shell)) shell.removeAttribute('data-znx-training-recap-shell');
+            });
+            shells.forEach(shell => shell.setAttribute('data-znx-training-recap-shell', ''));
+            document.querySelectorAll('.MuiDialog-paper[role="dialog"]').forEach(dialog => {
+                const content = dialog.querySelector('.MuiDialogContent-root');
+                const title = dialog.querySelector('.MuiDialogTitle-root');
+                const badge = !!dialog.querySelector('#badgePageCloseIcon') && /成功攻克突破口/.test(content?.textContent || '');
+                const notes = /学长建议[：:]如何[作做]笔记/.test(title?.textContent || '');
+                dialog.toggleAttribute('data-znx-training-task-dialog', badge || notes);
+            });
+        }
+
         function markFinishTestDialog() {
             document.querySelectorAll('.MuiDialog-paper[role="dialog"]').forEach(dialog => {
                 const title = dialog.querySelector('.MuiDialogTitle-root h2');
@@ -1804,6 +1848,7 @@
                     restoreTrainingVisuals();
                     markTrainingOverviewSurfaces();
                     markFinishTestDialog();
+                    markTrainingTaskSurfaces();
                     markAccountSettingsSurface();
                     injectMainTabButton();
                 };
@@ -2649,16 +2694,42 @@
         const QUESTION_ACTION_LABELS = new Set(['提交答案', '继续', '再试一次', '查看题解', '显示答案', '想看答案']);
         const CHOICE_INPUT_SELECTOR = 'input[name="choice"][type="radio"], input[name="choice"][type="checkbox"]';
 
-        function findPrimaryActionButton(questionContext) {
-            const isAvailable = button => !button.matches(':disabled, [aria-disabled="true"], .disabled') &&
+        const TRAINING_START_SELECTOR = '#root button._3PKnc6pEGu7N8s8HYfTF2G';
+        const TRAINING_CONTINUE_SELECTOR = '#root ._1OqlLiE-C2ze43rNGNzdNy button';
+
+        function isAvailableAction(button) {
+            return !!button && !button.matches(':disabled, [aria-disabled="true"], .disabled') &&
                 !button.closest('[aria-hidden="true"]') && isVisibleElement(button);
+        }
+
+        function findTrainingDialogAction(dialog) {
+            const reviewClose = dialog.querySelector('button#closeBasicKnowledgeModal');
+            if (/复习提要/.test(dialog.querySelector('.MuiDialogTitle-root')?.textContent || '') &&
+                isAvailableAction(reviewClose)) return reviewClose;
+            if (/成功攻克突破口/.test(dialog.querySelector('.MuiDialogContent-root')?.textContent || '')) {
+                const close = dialog.querySelector('button#badgePageCloseIcon');
+                if (isAvailableAction(close)) return close;
+            }
+            return null;
+        }
+
+        function findTrainingPageAction() {
+            return [...document.querySelectorAll(TRAINING_START_SELECTOR)].find(button =>
+                button.textContent.trim() === '开始训练' && isAvailableAction(button) &&
+                !!document.querySelector('#root #weaknessDisplayContainer')) ||
+                [...document.querySelectorAll(TRAINING_CONTINUE_SELECTOR)].find(button =>
+                    button.textContent.trim() === '继续' && isAvailableAction(button)) || null;
+        }
+
+        function findPrimaryActionButton(questionContext) {
+            const isAvailable = isAvailableAction;
             for (const id of ['checkAnswerButton', 'continueButton', 'retryButton', 'submitButton']) {
                 const button = [...document.querySelectorAll(`button#${id}, input#${id}, [role="button"]#${id}`)].find(isAvailable);
                 if (button) return button;
             }
 
             const isQuestionAction = button => isAvailable(button) && QUESTION_ACTION_LABELS.has(button.textContent.trim());
-            const inQuestion = [...questionContext.querySelectorAll('button, [role="button"]')].find(isQuestionAction);
+            const inQuestion = [...(questionContext?.querySelectorAll('button, [role="button"]') || [])].find(isQuestionAction);
             if (inQuestion) return inQuestion;
 
             return [...document.querySelectorAll('button, [role="button"]')].find(button =>
@@ -2727,19 +2798,35 @@
                     isTrusted: e.isTrusted
                 });
 
-                // 0. 环境隔离判断：仅在可见的做题上下文中接管按键，Modal 始终保留原生交互。
+                // 先处理已确认的训练弹窗/过渡页，再进入题卡快捷键。
+                if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+                const isEnter = e.key === 'Enter' || e.keyCode === 13;
+                const dialogs = Array.from(document.querySelectorAll('.MuiDialog-root, [role="dialog"], .modal-dialog'))
+                    .filter(el => !el.closest('[aria-hidden="true"]') && isVisibleElement(el));
                 const questionContext = findQuestionInteractionContext();
-                const hasOpenModal = Array.from(
-                    document.querySelectorAll('.MuiDialog-root, [role="dialog"], .modal-dialog')
-                ).some(el => {
-                    return el.getAttribute('aria-hidden') !== 'true' && isVisibleElement(el);
-                });
-                if (!questionContext) {
-                    if (isDiagnosticKey) this.trace('ignored-no-question-context', { key: e.key });
+                const active = document.activeElement;
+                const isEditable = active?.matches('input, textarea, select, [role="textbox"]') || active?.isContentEditable;
+                if (dialogs.length) {
+                    // 只允许操作唯一的前台对话框，未知弹窗继续保留原生交互。
+                    const foreground = dialogs.filter(dialog => !dialogs.some(other => dialog !== other && dialog.contains(other)));
+                    const action = foreground.length === 1 ? findTrainingDialogAction(foreground[0]) : null;
+                    if (isEnter && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !isEditable && action) {
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                        if (!e.repeat) action.click();
+                    }
                     return;
                 }
-                if (hasOpenModal) {
-                    if (isDiagnosticKey) this.trace('ignored-modal-open', { key: e.key });
+                const trainingAction = isEnter && !isEditable ? findTrainingPageAction() : null;
+                if (isEnter && e.repeat) {
+                    if (!isEditable && !e.ctrlKey && !e.altKey && !e.metaKey && (trainingAction || questionContext)) {
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                    }
+                    return;
+                }
+                if (!questionContext && !trainingAction) {
+                    if (isDiagnosticKey) this.trace('ignored-no-question-context', { key: e.key });
                     return;
                 }
 
@@ -2771,10 +2858,11 @@
                         return;
                     }
 
-                    const primaryBtn = findPrimaryActionButton(questionContext);
+                    const primaryBtn = trainingAction || findPrimaryActionButton(questionContext);
                     if (primaryBtn && document.body.contains(primaryBtn)) {
                         this.trace('enter-target-found', { buttonId: primaryBtn.id, buttonText: (primaryBtn.innerText || primaryBtn.textContent || '').trim() });
                         e.preventDefault();
+                        e.stopImmediatePropagation();
                         primaryBtn.click();
                         console.log('⚡ [ZhiNengX] 回车触发行动按键:', (primaryBtn.innerText || primaryBtn.textContent || '').trim());
                         return;

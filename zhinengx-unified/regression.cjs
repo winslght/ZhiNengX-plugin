@@ -533,6 +533,7 @@ async function verifyMigration(browser) {
 (async()=>{
     const browser=await chromium.launch({ channel:process.env.CHROME_CHANNEL||'chrome',headless:true });
     try {
+        await require('./training-interaction-regression.cjs').verifyTrainingInteractions(browser);
         await verifyChartRetry(browser);
         await verifyVersionBadge(browser);
         await verifyMigration(browser);
