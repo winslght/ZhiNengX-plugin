@@ -384,7 +384,7 @@ async function run(browser, variant) {
     }
     await cp.close();
 }
-const chartStub = 'window.chartData={};window.echarts={getInstanceByDom:()=>null,init:el=>({getWidth:()=>el.clientWidth,getHeight:()=>el.clientHeight,setOption:opt=>{chartData[el.dataset.znxProgressPlot||el.id]=opt.series},dispose(){}})};';
+const chartStub = 'window.chartData={};window.chartOptions={};window.echarts={getInstanceByDom:()=>null,init:el=>({getWidth:()=>el.clientWidth,getHeight:()=>el.clientHeight,setOption:opt=>{const id=el.dataset.znxProgressPlot||el.id;chartData[id]=opt.series;chartOptions[id]=opt},dispose(){}})};';
 
 async function verifyChartRetry(browser) {
     const page = await browser.newPage();
@@ -530,11 +530,151 @@ async function verifyMigration(browser) {
     console.log('Upgrade, rollback, storage reuse, XHR subject merge, day/week rollover, zero/null, date bar and three chart series OK');
     await context.close();
 }
+
+async function verifyDashboardSubjectRefresh(browser) {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6500);
+    try {
+        const labels = { calc:'高数', la:'线代', prob:'概统' };
+        const payloads = {
+            calc: { 'limit-compute': { CONCEPTS:0 } },
+            la: { 'det-compute': { CONCEPTS:.4, COMBO_SKILL:.2 } },
+            prob: { prob:{ CONCEPTS:.3 }, probability:{ SIMPLE_APPLICATION:.6 } }
+        };
+        let active = 'calc';
+        let examType = 1;
+        let account = 'dashboard-fixture';
+        await page.route('**/*', route => {
+            const url = new URL(route.request().url());
+            if (url.href.includes('/echarts@')) return route.fulfill({contentType:'text/javascript',body:chartStub});
+            if (url.origin !== origin) return route.abort();
+            if (url.pathname === '/') {
+                active = url.searchParams.get('subject') || 'calc';
+                if (url.searchParams.get('otherAccount')) account = 'other-dashboard-fixture';
+                const source = `<div class="MuiAppBar-root"><button>知能行考研数学 -${labels[active]}</button>
+                    <a href="#" id="switch-subject">切换至其他科目</a></div>${html}
+                    <script>
+                    document.getElementById('switch-subject').onclick = event => {
+                        event.preventDefault();
+                        setTimeout(() => {
+                            const dialog = document.createElement('div');
+                            dialog.className = 'MuiDialog-paper'; dialog.setAttribute('role','dialog');
+                            dialog.innerHTML = '<div class="MuiDialogTitle-root"><h2>切换到其他科目</h2></div>';
+                            Object.entries(${JSON.stringify(labels)}).forEach(([id,label]) => {
+                                const button = document.createElement('button'); button.textContent = '切换到' + label;
+                                button.disabled = id === ${JSON.stringify(active)};
+                                button.onclick = () => setTimeout(() => {
+                                    const accountFlag = window.switchAccount ? '&otherAccount=1' : '';
+                                    location.replace('/?subject=' + id + accountFlag);
+                                }, 120);
+                                dialog.append(button);
+                            });
+                            document.body.append(dialog);
+                        }, 80);
+                    };
+                    fetch('/getUserProfileDiagramLast');
+                    </script>`;
+                return route.fulfill({contentType:'text/html;charset=utf-8',body:source});
+            }
+            if (url.pathname === '/getUserProfileDiagramLast' && payloads[active]) {
+                return route.fulfill({json:{profile:{username:account,examType},
+                    status:{topic_to_detailedProgress:payloads[active]}}});
+            }
+            return route.fulfill({status:404,body:''});
+        });
+        await page.addInitScript({content:unified});
+        await page.goto(origin);
+        const charts = page.locator('#modulePageTabs图表');
+        const notice = () => page.locator('#znx-dashboard-coverage [role="status"]').innerText();
+        const state = id => page.locator('[data-znx-subject="' + id + '"]');
+        const refresh = id => page.locator('[data-znx-refresh-subject="' + id + '"]');
+        const radar = () => page.evaluate(() => {
+            const options = chartOptions['znx-chart-radar'];
+            const axes = options.radar.indicator.map(axis => axis.name);
+            const first = options.series[0].data[0];
+            return { axes, values:options.series[0].data, axisLabel:options.radar.axisName.formatter('行列式与矩阵'),
+                tooltip:first ? options.tooltip.formatter(first) : '' };
+        });
+        await charts.click();
+        await page.waitForFunction(() => !!window.chartOptions?.['znx-chart-radar']);
+        const initial = await radar();
+        const linearAxis = initial.axes.indexOf('行列式与矩阵');
+        assert.ok(linearAxis >= 0 && initial.axes.includes('二次型'), 'linear axes survive missing data');
+        assert.equal(initial.values[0].value[initial.axes.indexOf('函数极限')],0);
+        assert.equal(initial.values[0].value[linearAxis],null);
+        assert.match(initial.axisLabel,/\*/);
+        assert.match(initial.tooltip,/函数极限：0\.0%/);
+        assert.match(initial.tooltip,/行列式与矩阵：暂无数据/);
+        assert.match(await state('calculus').innerText(),/已获取/);
+        assert.match(await state('linear').innerText(),/待获取/);
+        assert.match(await state('probability').innerText(),/待获取/);
+
+        const originalCalc = payloads.calc;
+        payloads.calc = {};
+        await refresh('calculus').click();
+        await page.waitForFunction(() => document.querySelector('#znx-dashboard-coverage [role="status"]').textContent.includes('本次未收到'));
+        assert.match(await state('calculus').innerText(),/已获取/, 'failed active refresh must retain cached data');
+        payloads.calc = originalCalc;
+        await refresh('calculus').click();
+        await page.waitForFunction(() => document.querySelector('#znx-dashboard-coverage [role="status"]').textContent.includes('高数数据已刷新'));
+        assert.equal(new URL(page.url()).search, '');
+
+        await refresh('linear').click();
+        await page.waitForURL('**/?subject=la');
+        await page.waitForFunction(() => document.querySelector('#znx-dashboard-coverage [role="status"]')?.textContent.includes('线代数据已刷新'));
+        assert.match(await state('linear').innerText(),/已获取/);
+        assert.match(await state('calculus').innerText(),/已获取/, 'native same-tab switch merges subjects');
+        const updated = await radar();
+        assert.deepEqual(updated.axes,initial.axes);
+        assert.equal(updated.values[0].value[linearAxis],40);
+        assert.doesNotMatch(updated.axisLabel,/\*/);
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('znx-dashboard-subject-refresh')),null);
+
+        await refresh('probability').click();
+        await page.waitForURL('**/?subject=prob');
+        await page.waitForFunction(() => document.querySelector('#znx-dashboard-coverage [role="status"]')?.textContent.includes('概率论数据已刷新'));
+        const withProbability = await radar();
+        const probabilityAxis = withProbability.axes.indexOf('概率论与数理统计');
+        assert.equal(withProbability.axes.filter(name=>name==='概率论与数理统计').length,1);
+        assert.equal(withProbability.values.find(item=>item.name==='概念掌握').value[probabilityAxis],30);
+        assert.equal(withProbability.values.find(item=>item.name==='简单应用').value[probabilityAxis],60);
+
+        await page.evaluate(() => { window.switchAccount = true; });
+        await refresh('calculus').click();
+        await page.waitForURL('**/?subject=calc&otherAccount=1');
+        await page.waitForFunction(() => document.querySelector('#znx-dashboard-coverage [role="status"]')?.textContent.includes('本次未收到'));
+        assert.match(await state('linear').innerText(),/待获取/, 'different account must not inherit prior subject data');
+        assert.doesNotMatch(await notice(),/已刷新/);
+
+        examType = 2;
+        await page.goto(origin);
+        await charts.click();
+        await page.waitForFunction(() => !!window.chartOptions?.['znx-chart-radar']);
+        assert.match(await state('probability').innerText(),/不在考纲/);
+        assert.equal(await refresh('probability').count(),0);
+        assert.ok(!(await radar()).axes.includes('概率论与数理统计'));
+
+        await page.evaluate(() => sessionStorage.removeItem('znx-exporter-session'));
+        delete payloads.calc;
+        await page.goto(origin);
+        await charts.click();
+        assert.match(await state('linear').innerText(),/待获取/, 'coverage must open with completely empty data');
+        assert.equal(await refresh('linear').isEnabled(),true);
+        payloads.calc = originalCalc;
+        await page.evaluate(() => fetch('/getUserProfileDiagramLast'));
+        await page.waitForFunction(() => document.querySelector('[data-znx-subject="calculus"]').textContent.includes('已获取'));
+        await page.waitForFunction(() => !!window.chartOptions?.['znx-chart-radar']);
+        console.log('Dashboard subject coverage, stable radar/zero/null, native switch and refresh/account boundary OK');
+    } finally {
+        await page.close();
+    }
+}
 (async()=>{
     const browser=await chromium.launch({ channel:process.env.CHROME_CHANNEL||'chrome',headless:true });
     try {
         await require('./training-interaction-regression.cjs').verifyTrainingInteractions(browser);
         await verifyChartRetry(browser);
+        await verifyDashboardSubjectRefresh(browser);
         await verifyVersionBadge(browser);
         await verifyMigration(browser);
         await run(browser,'baseline');

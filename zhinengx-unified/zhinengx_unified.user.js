@@ -106,8 +106,10 @@
         const win = window;
 
         const CACHE_KEY = 'znx-exporter-session';
+        const REFRESH_KEY = 'znx-dashboard-subject-refresh';
         const PAGE_LOAD = performance.timeOrigin;
         let progressSnapshot = null;
+        const observedThisPage = new Set();
 
         // 跨科目导出顺序与网页「分类进度」的章节顺序一致
         const TOPIC_ORDER = [
@@ -159,6 +161,17 @@
             "prob": "概率论与数理统计",
             "probability": "概率论与数理统计"
         };
+
+        const LINEAR_START = TOPIC_ORDER.indexOf('det-compute');
+        const PROBABILITY_START = TOPIC_ORDER.indexOf('prob');
+        const SUBJECTS = [
+            { id: 'calculus', module: 'calc', nativeName: '高数', name: '高数', topics: TOPIC_ORDER.slice(0, LINEAR_START) },
+            { id: 'linear', module: 'la', nativeName: '线代', name: '线代', topics: TOPIC_ORDER.slice(LINEAR_START, PROBABILITY_START) },
+            { id: 'probability', module: 'prob', nativeName: '概统', name: '概率论', topics: TOPIC_ORDER.slice(PROBABILITY_START) }
+        ];
+        const RADAR_METRICS = [
+            ['CONCEPTS', '概念掌握'], ['SIMPLE_APPLICATION', '简单应用'], ['COMBO_SKILL', '综合技巧']
+        ];
 
         // 各科目考纲排除黑名单字典 (自动适应数一、数二、数三)
         const EXCLUDE_KEYS_BY_EXAM = {
@@ -228,6 +241,28 @@
                 }
             }
             return rows;
+        }
+
+        function getObservedSubjects(status) {
+            const levels = getLevelsData(status);
+            return SUBJECTS.filter(({ topics }) => topics.some(key =>
+                (Array.isArray(levels[key]) && levels[key].some(Number.isFinite)) ||
+                ['topic', 'topic_without_rusty', 'topic_to_final_progress'].some(field => Number.isFinite(status[field]?.[key])) ||
+                RADAR_METRICS.some(([field]) => Number.isFinite(status.topic_to_detailedProgress?.[key]?.[field]))
+            ));
+        }
+
+        function getRadarTopics(status, excludeKeys, receivedAt) {
+            const detailed = status.topic_to_detailedProgress || {};
+            return TOPIC_ORDER.filter(key => !excludeKeys.has(key) && key !== 'probability').map(key => {
+                const keys = key === 'prob' ? ['prob', 'probability'].sort((a, b) =>
+                    (receivedAt?.[b] || 0) - (receivedAt?.[a] || 0)) : [key];
+                const values = RADAR_METRICS.map(([metric]) => {
+                    const value = keys.map(source => detailed[source]?.[metric]).find(Number.isFinite);
+                    return value === undefined ? null : Number((value * 100).toFixed(1));
+                });
+                return { name: TOPIC_NAMES[key], values };
+            });
         }
 
         function formatCaptureTime(timestamp) {
@@ -321,6 +356,8 @@
         function captureProgress(response) {
             const profile = response?.profile;
             const account = profile?.email || profile?.username || progressSnapshot?.account;
+            if (account !== progressSnapshot?.account || (profile?.examType &&
+                profile.examType !== progressSnapshot?.data.profile?.examType)) observedThisPage.clear();
             const stored = progressSnapshot || (account && readSessionSnapshot());
             const previous = stored?.account === account &&
                 (!profile?.examType || profile.examType === stored?.data?.profile?.examType) ? stored : null;
@@ -329,6 +366,7 @@
             const topicMaps = Object.fromEntries(TOPIC_DETAIL_FIELDS.map(field => [field, status?.[field]]));
             if (!hasValue(levels) && !hasValue(topicMaps)) {
                 progressSnapshot = previous || null;
+                scheduleDashboardRender();
                 return progressSnapshot;
             }
 
@@ -371,12 +409,16 @@
             const unchanged = previous && buildPureMarkdownReport(previous.data) === buildPureMarkdownReport(data);
             const unchangedRefreshes = unchanged ?
                 (previous.unchangedRefreshes || 0) + (previous.pageLoad !== PAGE_LOAD ? 1 : 0) : 0;
+            const observed = getObservedSubjects(status);
+            observed.forEach(subject => observedThisPage.add(subject.id));
             progressSnapshot = {
                 account, data, capturedAt, pageLoad: PAGE_LOAD, unchangedRefreshes,
                 receivedAt: mergeAvailable(previous?.receivedAt, receivedAt),
+                subjectAt: { ...previous?.subjectAt, ...Object.fromEntries(observed.map(subject => [subject.id, capturedAt])) },
                 lastCopy: previous?.lastCopy
             };
             saveSessionSnapshot();
+            scheduleDashboardRender();
             return progressSnapshot;
         }
 
@@ -384,17 +426,10 @@
             const { status, profile } = snapshot.data;
             const levels = getLevelsData(status);
             const excludeKeys = getExcludeKeys(profile?.examType);
-            const linearStart = TOPIC_ORDER.indexOf('det-compute');
-            const probabilityStart = TOPIC_ORDER.indexOf('prob');
-            const sections = [
-                ['高数', TOPIC_ORDER.slice(0, linearStart)],
-                ['线代', TOPIC_ORDER.slice(linearStart, probabilityStart)],
-                ['概率论', TOPIC_ORDER.slice(probabilityStart)]
-            ];
             const hasCoreDetail = key => ['topic', 'topic_without_rusty', 'topic_to_final_progress'].some(field =>
                 Number.isFinite(status[field]?.[key]));
 
-            return sections.flatMap(([name, topics]) => {
+            return SUBJECTS.flatMap(({ name, topics }) => {
                 const keys = topics.filter(key => !excludeKeys.has(key));
                 const reportedKeys = keys.filter(key =>
                     (Array.isArray(levels[key]) && levels[key].some(rate => rate > 0)) || hasCoreDetail(key));
@@ -567,7 +602,7 @@
         // ==========================================
         // 主动接口请求机制
         // ==========================================
-        async function fetchFullJsonActively() {
+        async function fetchFullJsonActively(accept, signal) {
             const candidateUrls = [
                 '/getUserProfileDiagramLast',
                 '/getUserProfile',
@@ -579,12 +614,14 @@
             ];
 
             for (const url of candidateUrls) {
+                if (signal?.aborted) break;
+                if (accept && new URL(url, location.href).origin !== location.origin) continue;
                 try {
-                    const res = await originalFetch.call(win, url, { credentials: 'include' });
+                    const res = await originalFetch.call(win, url, { credentials: 'include', signal });
                     if (res.ok) {
                         const data = await res.json();
                         const snapshot = captureProgress(data);
-                        if (snapshot) return snapshot;
+                        if (snapshot && (!accept || accept(snapshot, data))) return snapshot;
                     }
                 } catch (e) {}
             }
@@ -779,6 +816,168 @@
             return echartsLoad;
         }
 
+        let refreshingSubject = null;
+        let dashboardRefreshMessage = '';
+        let dashboardRenderPending = false;
+
+        function scheduleDashboardRender() {
+            const isOpen = () => document.getElementById('znx-dashboard-modal')?.style.display === 'block';
+            if (dashboardRenderPending || refreshingSubject || !isOpen()) return;
+            dashboardRenderPending = true;
+            requestAnimationFrame(() => {
+                dashboardRenderPending = false;
+                if (!refreshingSubject && isOpen()) renderCharts();
+            });
+        }
+
+        function getCurrentSubject() {
+            const titles = Array.from(document.querySelectorAll('.MuiAppBar-root button'), button => button.textContent.trim());
+            const fromTitle = SUBJECTS.find(subject => titles.some(title => title.endsWith('-' + subject.nativeName)));
+            if (fromTitle) return fromTitle;
+            try {
+                const active = localStorage.getItem('activeModule');
+                return SUBJECTS.find(subject => subject.module === active);
+            } catch {
+                return null;
+            }
+        }
+
+        function renderDashboardCoverage() {
+            const panel = document.getElementById('znx-dashboard-coverage');
+            if (!panel) return;
+            const profile = progressSnapshot?.data.profile;
+            const observed = getObservedSubjects(progressSnapshot?.data.status || {});
+            const excluded = profile?.examType ? getExcludeKeys(profile.examType) : new Set();
+            const current = getCurrentSubject();
+            const focused = panel.contains(document.activeElement) && document.activeElement.dataset.znxRefreshSubject;
+            panel.innerHTML = `<div style="display:flex;gap:12px;flex-wrap:wrap">
+                ${SUBJECTS.map(subject => {
+                    const applicable = subject.topics.some(topic => !excluded.has(topic));
+                    const acquired = observed.includes(subject);
+                    const time = progressSnapshot?.subjectAt?.[subject.id];
+                    const status = !applicable ? '不在考纲' : acquired ? '已获取' : '待获取';
+                    const color = !applicable ? '#475569' : acquired ? '#166534' : '#92400e';
+                    const action = refreshingSubject === subject ? '刷新中…' :
+                        current === subject ? '刷新数据' : '跳转并刷新';
+                    return `<div data-znx-subject="${subject.id}" style="flex:1 1 210px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#f8fafc;border:1px solid #dbe4ef;border-radius:8px">
+                        <div><strong>${subject.name}</strong> <span style="color:${color}">${status}</span>
+                        ${applicable && acquired && Number.isFinite(time) ? `<small style="display:block;color:#475569">${formatCaptureTime(time)}</small>` : ''}</div>
+                        ${applicable ? `<button type="button" data-znx-refresh-subject="${subject.id}"
+                            aria-label="${subject.name} ${action}" ${refreshingSubject ? 'disabled' : ''}
+                            style="padding:6px 10px;color:#1e3a8a;background:white;border:1px solid #a5b4c8;border-radius:6px">${action}</button>` : ''}
+                    </div>`;
+                }).join('')}
+            </div><p role="status" style="color:#374151;margin:8px 0 0"></p>`;
+            panel.querySelector('[role="status"]').textContent = dashboardRefreshMessage ||
+                (progressSnapshot ? '' : '尚未收到进度数据，可以选择科目刷新。');
+            panel.querySelectorAll('[data-znx-refresh-subject]').forEach(button => {
+                const subject = SUBJECTS.find(item => item.id === button.dataset.znxRefreshSubject);
+                button.onclick = () => refreshDashboardSubject(subject);
+                if (focused === subject.id) button.focus({ preventScroll: true });
+            });
+        }
+
+        async function waitForSubjectUi(find) {
+            const deadline = performance.now() + 4000;
+            do {
+                const result = find();
+                if (result) return result;
+                await new Promise(resolve => setTimeout(resolve, 80));
+            } while (performance.now() < deadline);
+            return null;
+        }
+
+        function getSubjectDialog() {
+            return Array.from(document.querySelectorAll('.MuiDialog-paper[role="dialog"]')).find(dialog =>
+                dialog.querySelector('.MuiDialogTitle-root h2')?.textContent.trim() === '切换到其他科目' &&
+                !dialog.closest('[aria-hidden="true"]') && dialog.getClientRects().length);
+        }
+
+        async function collectDashboardSubject(subject, account, afterNavigation = false) {
+            const acceptedAccount = snapshot => !!snapshot && (!account || snapshot.account === account);
+            const receivedOnPage = () => acceptedAccount(progressSnapshot) && observedThisPage.has(subject.id);
+            let acquired = afterNavigation && receivedOnPage();
+            if (!acquired) {
+                const response = await fetchFullJsonActively((snapshot, data) => acceptedAccount(snapshot) &&
+                    getObservedSubjects(data.status || {}).includes(subject), AbortSignal.timeout(10000));
+                acquired = !!response || (afterNavigation && receivedOnPage());
+            }
+            finishDashboardRefresh(acquired ? subject.name + '数据已刷新。' :
+                '本次未收到' + subject.name + '数据，可在对应科目页面重试。');
+        }
+
+        function finishDashboardRefresh(message) {
+            refreshingSubject = null;
+            dashboardRefreshMessage = message;
+            if (document.getElementById('znx-dashboard-modal')?.style.display === 'block') renderCharts();
+        }
+
+        async function refreshDashboardSubject(subject) {
+            if (refreshingSubject) return;
+            refreshingSubject = subject;
+            dashboardRefreshMessage = '正在获取' + subject.name + '数据…';
+            renderDashboardCoverage();
+            const account = progressSnapshot?.account;
+            if (getCurrentSubject() === subject) {
+                await collectDashboardSubject(subject, account);
+                return;
+            }
+
+            const switchLink = Array.from(document.querySelectorAll('.MuiAppBar-root a[href="#"]'))
+                .find(link => link.textContent.trim() === '切换至其他科目');
+            if (!switchLink) {
+                finishDashboardRefresh('当前页面没有科目切换入口，请回到训练或进度页再试。');
+                return;
+            }
+
+            const modal = document.getElementById('znx-dashboard-modal');
+            modal.style.display = 'none';
+            switchLink.click();
+            const dialog = await waitForSubjectUi(getSubjectDialog);
+            const action = dialog && await waitForSubjectUi(() => Array.from(dialog.querySelectorAll('button'))
+                .find(button => button.textContent.trim() === '切换到' + subject.nativeName));
+            if (!action || action.disabled) {
+                if (!dialog) modal.style.display = 'block';
+                finishDashboardRefresh('站点当前无法切换到' + subject.name + '，请查看原生科目切换提示。');
+                if (dialog) showCopyNotice(dashboardRefreshMessage, true);
+                return;
+            }
+
+            const intent = JSON.stringify({ subject: subject.id, account, pageLoad: PAGE_LOAD, expiresAt: Date.now() + 60000 });
+            try {
+                sessionStorage.setItem(REFRESH_KEY, intent);
+            } catch {
+                showCopyNotice('切换后请手动打开数据图表。');
+            }
+            action.click();
+            setTimeout(() => {
+                if (refreshingSubject !== subject) return;
+                try {
+                    if (sessionStorage.getItem(REFRESH_KEY) === intent) sessionStorage.removeItem(REFRESH_KEY);
+                } catch {}
+                finishDashboardRefresh('站点尚未完成切换。可在当前页面重新打开数据图表。');
+                showCopyNotice(dashboardRefreshMessage, true);
+            }, 12000);
+        }
+
+        async function resumeDashboardRefresh() {
+            let pending;
+            try {
+                pending = JSON.parse(sessionStorage.getItem(REFRESH_KEY));
+                if (!pending || pending.pageLoad === PAGE_LOAD) return;
+                sessionStorage.removeItem(REFRESH_KEY);
+            } catch {
+                return;
+            }
+            const subject = SUBJECTS.find(item => item.id === pending.subject);
+            if (!subject || !(pending.expiresAt > Date.now())) return;
+            if (!await waitForSubjectUi(() => getCurrentSubject() === subject)) return;
+            refreshingSubject = subject;
+            dashboardRefreshMessage = '正在获取' + subject.name + '数据…';
+            createDashboardModal();
+            await collectDashboardSubject(subject, pending.account, true);
+        }
+
         function createDashboardModal() {
             const existingModal = document.getElementById('znx-dashboard-modal');
             if (existingModal) {
@@ -813,6 +1012,7 @@
             title.style.cssText = 'text-align: center; color: #1e3a8a; margin-bottom: 30px; font-size: 32px; font-weight: bold;';
 
             const chartsContainer = document.createElement('div');
+            chartsContainer.id = 'znx-dashboard-charts';
             chartsContainer.style.cssText = `
                 display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(430px, calc((100% - 30px) / 2))), 1fr)); gap: 30px; max-width: 1400px; margin: 0 auto;
             `;
@@ -832,6 +1032,11 @@
 
             modal.appendChild(closeBtn);
             modal.appendChild(title);
+            const coverage = document.createElement('section');
+            coverage.id = 'znx-dashboard-coverage';
+            coverage.setAttribute('aria-label', '科目数据采集状态');
+            coverage.style.cssText = 'max-width:1400px;margin:0 auto 18px;color:#1f2937';
+            modal.appendChild(coverage);
             modal.appendChild(chartsContainer);
             document.body.appendChild(modal);
 
@@ -953,13 +1158,15 @@
         }
 
         function renderCharts() {
-            if (!progressSnapshot) return;
+            renderDashboardCoverage();
+            const showCharts = !!progressSnapshot && typeof window.echarts?.init === 'function';
+            document.getElementById('znx-dashboard-charts').style.display = showCharts ? 'grid' : 'none';
+            if (!showCharts) return;
             const { status, profile = {} } = progressSnapshot.data;
             const excludeKeys = getExcludeKeys(profile.examType);
 
             const rows = getProgressRows(status, excludeKeys);
             const showExamAbility = rows.some(row => row.examAbility !== null);
-            const filterTopics = keys => orderedTopics(keys, excludeKeys).filter(key => TOPIC_NAMES[key]);
 
             // 1. 原生级进度矩阵
             const matrixContainer = document.getElementById('znx-chart-bar');
@@ -1009,37 +1216,34 @@
             matrixContainer.innerHTML = matrixHtml;
 
             // 2. 三维能力雷达图
-            const detailed = status.topic_to_detailedProgress || {};
-            const radarTopics = filterTopics(Object.keys(detailed)).filter(k => detailed[k].CONCEPTS > 0 || detailed[k].SIMPLE_APPLICATION > 0);
-            const indicator = radarTopics.map(k => ({ name: TOPIC_NAMES[k], max: 100 }));
-            const valConcepts = [], valApp = [], valCombo = [];
-            radarTopics.forEach(k => {
-                const { CONCEPTS, SIMPLE_APPLICATION, COMBO_SKILL } = detailed[k];
-                valConcepts.push(Number.isFinite(CONCEPTS) ? (CONCEPTS * 100).toFixed(1) : null);
-                valApp.push(Number.isFinite(SIMPLE_APPLICATION) ? (SIMPLE_APPLICATION * 100).toFixed(1) : null);
-                valCombo.push(Number.isFinite(COMBO_SKILL) ? (COMBO_SKILL * 100).toFixed(1) : null);
-            });
+            const radarTopics = getRadarTopics(status, excludeKeys, progressSnapshot.receivedAt?.topic_to_detailedProgress);
+            const missingAxes = new Set(radarTopics.filter(topic => topic.values.every(value => value === null)).map(topic => topic.name));
+            const radarSeries = RADAR_METRICS.map(([, name], index) => {
+                const value = radarTopics.map(topic => topic.values[index]);
+                const partial = value.includes(null);
+                return { name, value, symbol: partial ? 'none' : 'circle', lineStyle: { type: partial ? 'dashed' : 'solid' } };
+            }).filter(series => series.value.some(Number.isFinite));
+            const radarNotes = [
+                missingAxes.size ? '* 暂无数据' : '',
+                radarSeries.some(series => series.value.includes(null)) ? '虚线表示该项指标有缺失' : ''
+            ].filter(Boolean).join('　');
             const radarChart = getDashboardChart('znx-chart-radar');
             const radarWidth = radarChart.getWidth();
             const radarRadius = Math.max(24, Math.min(radarWidth * 0.34, (radarWidth - 250) / 2, radarChart.getHeight() * 0.43));
             radarChart.setOption({
-                title: { text: '知识点三维能力雷达', left: 'center' },
-                tooltip: {},
+                title: { text: '知识点三维能力雷达', left: 'center',
+                    subtext: radarNotes },
+                tooltip: { formatter: ({ name, value }) => [name, ...radarTopics.map((topic, i) =>
+                    topic.name + '：' + (Number.isFinite(value?.[i]) ? value[i].toFixed(1) + '%' : '暂无数据'))].join('<br>') },
                 legend: { top: 'bottom' },
                 radar: {
-                    indicator: indicator.length > 0 ? indicator : [{ name: '暂无数据', max: 100 }],
+                    indicator: radarTopics.map(topic => ({ name: topic.name, max: 100 })),
                     radius: radarRadius,
                     axisNameGap: 8,
-                    axisName: { fontSize: 14, width: 90, overflow: 'breakAll' }
+                    axisName: { fontSize: 12, width: 80, overflow: 'breakAll',
+                        formatter: name => missingAxes.has(name) ? name + ' *' : name }
                 },
-                series: [{
-                    type: 'radar',
-                    data: [
-                        { value: valConcepts, name: '概念掌握' },
-                        { value: valApp, name: '简单应用' },
-                        { value: valCombo, name: '综合技巧' }
-                    ]
-                }]
+                series: [{ type: 'radar', data: radarSeries }]
             });
 
             const daily = getDailyPractice(status.progress_report_info?.mock_exam_correct_rate_info);
@@ -1187,14 +1391,13 @@
                 chartBtn.appendChild(wrapper); chartBtn.appendChild(ripple);
 
                 chartBtn.addEventListener('click', async () => {
-                    const snapshot = progressSnapshot || await fetchFullJsonActively();
-                    if (!snapshot) {
-                        alert('未能调取到熟练度 JSON 数据，请确认知能行是否已登录并刷新页面！'); return;
-                    }
                     if (!await loadECharts()) {
                         alert('图表库 ECharts 加载失败，请再次点击数据图表重试。'); return;
                     }
                     createDashboardModal();
+                    if (!progressSnapshot && !refreshingSubject) {
+                        await fetchFullJsonActively(() => true, AbortSignal.timeout(10000));
+                    }
                 });
 
                 tabContainer.appendChild(chartBtn);
@@ -1210,12 +1413,16 @@
         onDomReady(() => {
             observer.observe(document.body, { childList: true, subtree: true });
             injectTabs();
-            loadECharts();
+            const chartsReady = loadECharts();
+            chartsReady.then(() => {
+                if (document.getElementById('znx-dashboard-modal')?.style.display === 'block') renderCharts();
+            });
+            resumeDashboardRefresh();
         });
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.4', modifiedAt: '2026-11-24 16:51:36' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.5', modifiedAt: '2026-11-26 22:02:10' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -1415,10 +1622,18 @@
                 }
 
                 /* 本轮训练归纳卡与成果/笔记弹窗：让壁纸透过指定表面。 */
-                #root [data-znx-training-recap-shell] {
+                #root [data-znx-training-recap-shell],
+                #root [data-znx-review-test-shell] {
                     background: transparent !important;
                 }
-                #root [data-znx-training-recap-card] {
+                #root [data-znx-review-test-shell] {
+                    backdrop-filter: none !important;
+                    -webkit-backdrop-filter: none !important;
+                    transform: none !important;
+                }
+                #root [data-znx-training-recap-card],
+                #root [data-znx-review-test-card],
+                #root [data-znx-review-test-actions] {
                     background: rgba(${glassRgb}, 0.5) !important;
                     backdrop-filter: blur(10px) !important;
                     -webkit-backdrop-filter: blur(10px) !important;
@@ -1802,13 +2017,28 @@
 
         function markTrainingTaskSurfaces() {
             const shells = new Set();
+            const reviewSurfaces = { shell: new Set(), card: new Set(), actions: new Set() };
             document.querySelectorAll('#root .ItuNqoKx0AHwZ4oyhli0G').forEach(card => {
                 const content = card.querySelector('._3UKrdsn_MVrVP3ikIA3KeJ');
                 const matches = !!content && /理解归纳在笔记里/.test(content.textContent);
                 card.toggleAttribute('data-znx-training-recap-card', matches);
                 const shell = card.closest('._1OqlLiE-C2ze43rNGNzdNy');
                 if (matches && shell) shells.add(shell);
+                if (!shell || !/再不复习就忘了\s*[！!]\s*综合测试/.test(content?.textContent || '')) return;
+                const actions = shell.querySelector(':scope > ._1GH8uYjRPopnGvvZ8xKt-g');
+                if (!Array.from(actions?.querySelectorAll('button') || []).some(button =>
+                    button.textContent.trim() === '元气满满')) return;
+                reviewSurfaces.shell.add(shell);
+                reviewSurfaces.card.add(card);
+                reviewSurfaces.actions.add(actions);
             });
+            for (const [surface, nodes] of Object.entries(reviewSurfaces)) {
+                const attribute = 'data-znx-review-test-' + surface;
+                document.querySelectorAll('[' + attribute + ']').forEach(el => {
+                    if (!nodes.has(el)) el.removeAttribute(attribute);
+                });
+                nodes.forEach(el => { if (!el.hasAttribute(attribute)) el.setAttribute(attribute, ''); });
+            }
             document.querySelectorAll('[data-znx-training-recap-shell]').forEach(shell => {
                 if (!shells.has(shell)) shell.removeAttribute('data-znx-training-recap-shell');
             });

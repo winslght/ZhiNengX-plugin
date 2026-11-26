@@ -125,6 +125,29 @@ async function verifyTrainingInteractions(browser) {
             refreshTrainingStyles(); document.querySelector('.ItuNqoKx0AHwZ4oyhli0G').remove(); refreshTrainingStyles();
         });
         assert.equal(await page.locator('[data-znx-training-recap-shell]').count(), 0, 'removing SPA card cleans the reused shell');
+        await page.locator('#root').evaluate(root => root.insertAdjacentHTML('beforeend', `
+            <style>
+                ._1OqlLiE-C2ze43rNGNzdNy { background:#fff!important; transform:translateZ(0); }
+                .ItuNqoKx0AHwZ4oyhli0G { background-color:#fff!important; display:table-row!important; }
+                ._1GH8uYjRPopnGvvZ8xKt-g { background-color:#dadada!important; position:fixed!important; }
+            </style>
+            <div class="_1OqlLiE-C2ze43rNGNzdNy" id="review-shell">
+                <div class="ItuNqoKx0AHwZ4oyhli0G"><div class="_3UKrdsn_MVrVP3ikIA3KeJ">再不复习就忘了！<br>综合测试（约5题）</div></div>
+                <div class="_1GH8uYjRPopnGvvZ8xKt-g"><button>元气满满</button></div>
+            </div>`));
+        for (const dark of [false,true]) {
+            await page.evaluate(dark => { document.documentElement.toggleAttribute('data-darkreader-scheme', dark); refreshTrainingStyles(); }, dark);
+            for (const surface of ['card','actions']) {
+                const actual = await page.locator('[data-znx-review-test-' + surface + ']').evaluate(el =>
+                    [getComputedStyle(el).backgroundColor, getComputedStyle(el).backdropFilter]);
+                assert.deepEqual(actual, [dark ? 'rgba(14, 14, 14, 0.5)' : 'rgba(255, 255, 255, 0.5)', 'blur(10px)']);
+            }
+            const shell = await page.locator('[data-znx-review-test-shell]').evaluate(el =>
+                [getComputedStyle(el).backgroundColor, getComputedStyle(el).transform]);
+            assert.deepEqual(shell, ['rgba(0, 0, 0, 0)', 'none']);
+        }
+        await page.locator('#review-shell button').evaluate(button => { button.textContent='其他操作'; refreshTrainingStyles(); });
+        assert.equal(await page.locator('[data-znx-review-test-shell], [data-znx-review-test-card], [data-znx-review-test-actions]').count(),0);
         console.log('Training start/review/badge priority, repeat/IME/input isolation, scoped light/dark glass OK');
     } finally { await page.close(); }
 }
