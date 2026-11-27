@@ -1422,7 +1422,7 @@
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.6', modifiedAt: '2026-11-27 09:11:01' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.7', modifiedAt: '2026-11-27 15:48:20' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -2966,11 +2966,11 @@
         }
 
         function hasDecisionLabel(label) {
-            return /^(?:确认|确定|取消|删除|放弃|保存|提交(?:答案)?|confirm|cancel|delete|discard|save|submit)$/i.test(label);
+            return /^(?:确认|确定|取消|删除|放弃|保存|提交|(?:confirm|cancel|delete|discard|save|submit)\b)/i.test(label);
         }
 
         function isHeaderCloseIcon(button, dialog, label) {
-            if (label && !/^[×✕✖]$/.test(label)) return false;
+            if (label && !hasCloseLabel(label) && !/^[×✕✖]$/.test(label)) return false;
             const header = button.closest(DIALOG_HEADER_SELECTOR);
             if (!header || !dialog.contains(header)) return false;
             const hasCloseIcon = /^[×✕✖]$/.test(label) ||
@@ -2992,9 +2992,11 @@
                 Array.from(dialog.querySelectorAll('form, input:not([type="hidden"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [contenteditable="true"]'))
                     .some(control => !control.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(control))) return null;
 
-            const buttons = Array.from(dialog.querySelectorAll(DIALOG_BUTTON_SELECTOR)).filter(isAvailableAction);
-            if (buttons.some(button => hasDecisionLabel(getActionLabel(button)) ||
+            const visibleButtons = Array.from(dialog.querySelectorAll(DIALOG_BUTTON_SELECTOR))
+                .filter(button => !button.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(button));
+            if (visibleButtons.some(button => hasDecisionLabel(getActionLabel(button)) ||
                 hasDecisionLabel(button.textContent.trim()))) return null;
+            const buttons = visibleButtons.filter(isAvailableAction);
             const dismiss = buttons.filter(button => {
                 const label = getActionLabel(button);
                 return hasCloseLabel(label) ||
@@ -3005,12 +3007,18 @@
                 (!getActionLabel(button) || /^[×✕✖]$/.test(getActionLabel(button))));
             const candidates = [dismiss, icons, legacy].find(group => group.length);
             if (candidates?.length !== 1) return null;
-            // A visible footer with a different action can be a request for a user decision.
-            const competingAction = buttons.some(button => button !== candidates[0] &&
+            const competingActions = visibleButtons.filter(button => button !== candidates[0] &&
                 (button.parentElement === dialog || button.closest(DIALOG_FOOTER_SELECTOR)) &&
-                !/^(?:我?知道了|明白了)$/.test(getActionLabel(button)) &&
                 !dismiss.includes(button) && !icons.includes(button) && !legacy.includes(button));
-            return competingAction ? null : candidates[0];
+            if (!competingActions.length) return candidates[0];
+
+            // A sole plain footer button can coexist with the title close control.
+            const footerButtons = visibleButtons.filter(button => button.closest(DIALOG_FOOTER_SELECTOR));
+            const [footerButton] = footerButtons;
+            const plainFooterButton = footerButton?.matches('button[type="button"], button:not([type]), input[type="button"]') &&
+                !footerButton.form && isAvailableAction(footerButton);
+            return icons.length === 1 && competingActions.length === 1 && footerButtons.length === 1 &&
+                footerButton === competingActions[0] && plainFooterButton ? icons[0] : null;
         }
 
         function findTrainingPageAction() {

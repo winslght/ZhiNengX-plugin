@@ -34,7 +34,7 @@ async function verifyTrainingInteractions(browser) {
             <section><section><div id="unrelated" style="background:rgb(255,255,255)">其他卡片</div></section></section>
         </div>`);
         await page.evaluate(() => {
-            window.clicks = { start:0, next:0, close:0, leaked:0 };
+            window.clicks = { start:0, next:0, close:0, leaked:0, footer:0 };
             document.querySelector('button').onclick = () => clicks.start++;
             document.getElementById('next').onclick = () => clicks.next++;
         });
@@ -49,7 +49,8 @@ async function verifyTrainingInteractions(browser) {
             window.showDialog = (kind, disabled = false) => {
                 const overlay = document.createElement('div'); overlay.className = 'MuiDialog-root';
                 const svg = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path></svg>';
-                const hasX = ['review', 'badge', 'generic', 'info', 'decision', 'alert', 'twoIcons'].includes(kind);
+                const hasX = ['review', 'badge', 'generic', 'info', 'notes', 'renamedFooter',
+                    'decision', 'disabledDecision', 'multipleFooter', 'submitFooter', 'alert', 'twoIcons'].includes(kind);
                 const icon = '<button type="button" class="modal-x" data-dismiss-probe ' +
                     (kind === 'badge' ? 'id="badgePageCloseIcon" ' : '') + (disabled ? 'disabled' : '') + '>' + svg + '</button>';
                 const footer = {
@@ -57,15 +58,20 @@ async function verifyTrainingInteractions(browser) {
                     labeled:'<button aria-label="关闭对话框" data-dismiss-probe></button>',
                     info:'<button id="close">知道了</button>',
                     decision:'<button id="close">确认</button>',
+                    disabledDecision:'<button type="button" disabled>确认并继续</button>',
                     unknown:'<button>其他操作</button>',
-                    notes:'<button>其他操作</button>',
+                    notes:'<div><button type="button" data-footer-probe>好的</button></div>',
+                    renamedFooter:'<button type="button" data-footer-probe>下次再看</button>',
+                    multipleFooter:'<button type="button">好的</button><button type="button">再看看</button>',
+                    submitFooter:'<button type="submit">好的</button>',
                     ambiguous:'<button data-dismiss-probe>关闭</button><button aria-label="关闭" data-dismiss-probe>×</button>'
                 }[kind] || '';
                 overlay.innerHTML = `<div class="MuiDialog-paper" role="${kind === 'alert' ? 'alertdialog' : 'dialog'}" tabindex="-1">
                     <div class="MuiDialogTitle-root">
                         ${hasX ? icon : ''}${kind === 'twoIcons' ? icon : ''}
                         <h2>${kind === 'review' ? '改了标题的复习页' : kind === 'notes' ? '「学长建议：如何作笔记」' : '任意标题'}</h2></div>
-                    <div class="MuiDialogContent-root">${kind === 'badge' ? '成功攻克突破口' : '正文'}</div>
+                    <div class="MuiDialogContent-root">${kind === 'badge' ? '成功攻克突破口' :
+                        kind === 'notes' ? '<ul><li><button class="MuiLink-button">变量可分离的微分方程</button></li></ul>' : '正文'}</div>
                     <div class="MuiDialogActions-root">${footer}</div>
                 </div>`;
                 overlay.querySelectorAll('[data-dismiss-probe]').forEach(button => {
@@ -76,11 +82,12 @@ async function verifyTrainingInteractions(browser) {
                         if (window.focusNextOnClose) document.querySelector('#next').focus();
                     };
                 });
+                overlay.querySelector('[data-footer-probe]')?.addEventListener('click', () => clicks.footer++);
                 document.body.append(overlay); refreshTrainingStyles();
                 overlay.firstElementChild.focus();
             };
         });
-        for (const kind of ['review', 'badge', 'generic', 'labeled', 'info']) {
+        for (const kind of ['review', 'badge', 'generic', 'labeled', 'info', 'notes', 'renamedFooter']) {
             if (kind === 'generic') await page.setViewportSize({width:390,height:720});
             await page.evaluate(kind => showDialog(kind), kind);
             const before = await page.evaluate(() => ({...clicks}));
@@ -89,6 +96,7 @@ async function verifyTrainingInteractions(browser) {
             assert.equal(after.close, before.close + 1);
             if (kind === 'review') assert.equal(await page.evaluate(() => closedWith), 'closeBasicKnowledgeModal');
             assert.equal(after.next, before.next, 'closing dialog must not click underlying continue');
+            assert.equal(after.footer, before.footer, 'empty-focus Enter uses the title close and never a plain footer action');
             assert.equal(after.leaked, before.leaked, 'handled Enter must not reach host handlers');
             await page.keyboard.down('Enter');
             assert.equal(await page.evaluate(() => clicks.next), before.next, 'held Enter cannot advance after closing');
@@ -98,7 +106,8 @@ async function verifyTrainingInteractions(browser) {
             assert.equal(await page.evaluate(() => clicks.next), before.next + 1, 'next physical Enter continues');
             if (kind === 'generic') await page.setViewportSize({width:1280,height:900});
         }
-        for (const kind of ['unknown', 'notes', 'badge', 'decision', 'alert', 'ambiguous', 'twoIcons']) {
+        for (const kind of ['unknown', 'badge', 'decision', 'disabledDecision', 'multipleFooter', 'submitFooter',
+            'alert', 'ambiguous', 'twoIcons']) {
             await page.evaluate(kind => showDialog(kind, kind === 'badge'), kind);
             const before = await page.evaluate(() => ({...clicks}));
             await page.keyboard.press('Enter');
