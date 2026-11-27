@@ -1422,7 +1422,7 @@
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.5', modifiedAt: '2026-11-26 22:02:10' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.6', modifiedAt: '2026-11-27 09:11:01' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -2920,50 +2920,176 @@
             return null;
         }
 
-        const QUESTION_FOOTER_SELECTOR = '.jumbotron, div[class*="jumbotron"], div[class*="_3o6JR"], div[class*="_1ktiDhx"]';
-        const QUESTION_ACTION_LABELS = new Set(['提交答案', '继续', '再试一次', '查看题解', '显示答案', '想看答案']);
+        const QUESTION_CARD_SELECTOR = '.jumbotron, div[class*="jumbotron"]';
+        const QUESTION_STEM_SELECTOR = 'div[name="ProblemItemElement"], div[class*="ProblemItem"]';
+        const QUESTION_FOOTER_SELECTOR = '._3U8rukG01KIWMj1lwvUwjq, ._3o6JR3i2OgvQiLQ1EHnFmQ, ._255o8TXkq5lm9O2fXXei4W';
+        const QUESTION_ACTION_IDS = new Set(['checkAnswerButton', 'continueButton', 'tryAgainButton', 'retryButton', 'submitButton']);
+        const QUESTION_ACTION_LABELS = new Set(['提交答案', '继续', '再试一次', '下一题', '下一步']);
+        const QUESTION_SOLUTION_LABELS = new Set(['查看题解', '显示答案', '想看答案']);
         const CHOICE_INPUT_SELECTOR = 'input[name="choice"][type="radio"], input[name="choice"][type="checkbox"]';
 
         const TRAINING_START_SELECTOR = '#root button._3PKnc6pEGu7N8s8HYfTF2G';
         const TRAINING_CONTINUE_SELECTOR = '#root ._1OqlLiE-C2ze43rNGNzdNy button';
+        const DIALOG_SELECTOR = 'dialog[open], [role="dialog"], [role="alertdialog"], .MuiDialog-root, .modal-dialog';
+        const INACTIVE_SCOPE_SELECTOR = '[aria-hidden="true"], [hidden], [inert]';
+        const DIALOG_BUTTON_SELECTOR = 'button, [role="button"], input[type="button"], input[type="submit"]';
+        const DIALOG_HEADER_SELECTOR = '.MuiDialogTitle-root, .modal-header, header';
+        const DIALOG_FOOTER_SELECTOR = '.MuiDialogActions-root, .modal-footer, footer';
+        const SITE_CLOSE_ICON = 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z'
+            .replace(/\s/g, '');
+        const LEGACY_DIALOG_CLOSE_SELECTOR = 'button#closeBasicKnowledgeModal, button#badgePageCloseIcon';
 
         function isAvailableAction(button) {
             return !!button && !button.matches(':disabled, [aria-disabled="true"], .disabled') &&
-                !button.closest('[aria-hidden="true"]') && isVisibleElement(button);
+                !button.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(button);
         }
 
-        function findTrainingDialogAction(dialog) {
-            const reviewClose = dialog.querySelector('button#closeBasicKnowledgeModal');
-            if (/复习提要/.test(dialog.querySelector('.MuiDialogTitle-root')?.textContent || '') &&
-                isAvailableAction(reviewClose)) return reviewClose;
-            if (/成功攻克突破口/.test(dialog.querySelector('.MuiDialogContent-root')?.textContent || '')) {
-                const close = dialog.querySelector('button#badgePageCloseIcon');
-                if (isAvailableAction(close)) return close;
-            }
-            return null;
+        function getOpenDialogs() {
+            return Array.from(document.querySelectorAll(DIALOG_SELECTOR)).filter(dialog =>
+                !dialog.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(dialog));
+        }
+
+        function getForegroundDialog(dialogs) {
+            const candidates = dialogs.filter(dialog => !dialogs.some(other => other !== dialog && dialog.contains(other)));
+            return candidates.length === 1 ? candidates[0] : null;
+        }
+
+        function getActionLabel(button) {
+            const labelIds = button.getAttribute('aria-labelledby')?.trim().split(/\s+/) || [];
+            const referencedLabel = labelIds.map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
+            return (referencedLabel || button.getAttribute('aria-label') || button.textContent.trim() ||
+                (button.tagName === 'INPUT' ? button.value : '') || button.title || '').trim();
+        }
+
+        function hasCloseLabel(label) {
+            return /^(?:关闭(?:弹窗|对话框|题解)?|close(?: dialog| modal)?)$/i.test(label);
+        }
+
+        function hasDecisionLabel(label) {
+            return /^(?:确认|确定|取消|删除|放弃|保存|提交(?:答案)?|confirm|cancel|delete|discard|save|submit)$/i.test(label);
+        }
+
+        function isHeaderCloseIcon(button, dialog, label) {
+            if (label && !/^[×✕✖]$/.test(label)) return false;
+            const header = button.closest(DIALOG_HEADER_SELECTOR);
+            if (!header || !dialog.contains(header)) return false;
+            const hasCloseIcon = /^[×✕✖]$/.test(label) ||
+                Array.from(button.querySelectorAll('svg[viewBox="0 0 24 24"] path[d]')).some(path =>
+                    path.getAttribute('d').replace(/\s/g, '') === SITE_CLOSE_ICON);
+            if (!hasCloseIcon) return false;
+            const panel = dialog.getBoundingClientRect();
+            const bounds = header.getBoundingClientRect();
+            const titleInset = Math.max(24, Math.min(72, panel.height / 3));
+            if (bounds.top < panel.top - 8 || bounds.top > panel.top + titleInset) return false;
+            if (getComputedStyle(button).cssFloat === 'right') return true;
+            const iconBounds = button.getBoundingClientRect();
+            return iconBounds.left + iconBounds.width / 2 >= bounds.left + bounds.width * 0.7 &&
+                iconBounds.right <= bounds.right + 8;
+        }
+
+        function findDialogDismissAction(dialog) {
+            if (dialog.closest('[role="alertdialog"]') ||
+                Array.from(dialog.querySelectorAll('form, input:not([type="hidden"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [contenteditable="true"]'))
+                    .some(control => !control.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(control))) return null;
+
+            const buttons = Array.from(dialog.querySelectorAll(DIALOG_BUTTON_SELECTOR)).filter(isAvailableAction);
+            if (buttons.some(button => hasDecisionLabel(getActionLabel(button)) ||
+                hasDecisionLabel(button.textContent.trim()))) return null;
+            const dismiss = buttons.filter(button => {
+                const label = getActionLabel(button);
+                return hasCloseLabel(label) ||
+                    (!label && button.matches('[data-dismiss="modal"], [data-bs-dismiss="modal"]'));
+            });
+            const icons = buttons.filter(button => isHeaderCloseIcon(button, dialog, getActionLabel(button)));
+            const legacy = buttons.filter(button => button.matches(LEGACY_DIALOG_CLOSE_SELECTOR) &&
+                (!getActionLabel(button) || /^[×✕✖]$/.test(getActionLabel(button))));
+            const candidates = [dismiss, icons, legacy].find(group => group.length);
+            if (candidates?.length !== 1) return null;
+            // A visible footer with a different action can be a request for a user decision.
+            const competingAction = buttons.some(button => button !== candidates[0] &&
+                (button.parentElement === dialog || button.closest(DIALOG_FOOTER_SELECTOR)) &&
+                !/^(?:我?知道了|明白了)$/.test(getActionLabel(button)) &&
+                !dismiss.includes(button) && !icons.includes(button) && !legacy.includes(button));
+            return competingAction ? null : candidates[0];
         }
 
         function findTrainingPageAction() {
-            return [...document.querySelectorAll(TRAINING_START_SELECTOR)].find(button =>
-                button.textContent.trim() === '开始训练' && isAvailableAction(button) &&
-                !!document.querySelector('#root #weaknessDisplayContainer')) ||
-                [...document.querySelectorAll(TRAINING_CONTINUE_SELECTOR)].find(button =>
-                    button.textContent.trim() === '继续' && isAvailableAction(button)) || null;
+            const candidates = (selector, label) => Array.from(document.querySelectorAll(selector))
+                .filter(button => getActionLabel(button) === label && isAvailableAction(button));
+            const anchor = document.querySelector('#root #weaknessDisplayContainer');
+            const start = anchor && !anchor.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(anchor)
+                ? candidates(TRAINING_START_SELECTOR, '开始训练') : [];
+            const actions = start.length ? start : candidates(TRAINING_CONTINUE_SELECTOR, '继续');
+            return actions.length === 1 ? actions[0] : null;
         }
 
-        function findPrimaryActionButton(questionContext) {
-            const isAvailable = isAvailableAction;
-            for (const id of ['checkAnswerButton', 'continueButton', 'retryButton', 'submitButton']) {
-                const button = [...document.querySelectorAll(`button#${id}, input#${id}, [role="button"]#${id}`)].find(isAvailable);
-                if (button) return button;
+        function getEnterQuestionPanels() {
+            const stems = Array.from(document.querySelectorAll(QUESTION_STEM_SELECTOR))
+                .filter(stem => !stem.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(stem));
+            const panels = Array.from(new Set(stems.map(stem => stem.closest(QUESTION_CARD_SELECTOR) || stem)));
+            if (panels.length) return panels.filter(panel => !panels.some(other => other !== panel && panel.contains(other)));
+            const context = findQuestionInteractionContext();
+            return context && !context.closest(INACTIVE_SCOPE_SELECTOR) ? [context] : [];
+        }
+
+        function getQuestionActionScopes(panel, panels) {
+            // The native footer can be a sibling of the problem's own panel.
+            for (let parent = panel; parent; parent = parent.parentElement) {
+                if (panels.some(other => other !== panel && parent.contains(other))) break;
+                const footers = Array.from(parent.querySelectorAll(QUESTION_FOOTER_SELECTOR))
+                    .filter(footer => !footer.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(footer));
+                if (footers.length) return footers.length === 1 ? footers : [];
+                if (parent.id === 'root' || parent === document.body) break;
+            }
+            return [];
+        }
+
+        function getPrimaryActionCandidates(scopes) {
+            const candidates = Array.from(new Set(scopes.flatMap(scope =>
+                Array.from(scope.querySelectorAll(DIALOG_BUTTON_SELECTOR))))).filter(button =>
+                !button.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(button));
+            const identified = candidates.filter(button => QUESTION_ACTION_IDS.has(button.id));
+            const labeled = candidates.filter(button => QUESTION_ACTION_LABELS.has(getActionLabel(button)));
+            const solution = candidates.filter(button => button.id === 'solutionButton' ||
+                QUESTION_SOLUTION_LABELS.has(getActionLabel(button)));
+            return [identified, labeled, solution].find(group => group.length) || [];
+        }
+
+        function hasNativeEnterTarget(active) {
+            return !!active && (active.isContentEditable || active.matches(
+                'button, input, textarea, select, a[href], summary, [role="button"], [role="link"], [role="textbox"], ' +
+                '[role="combobox"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"]'));
+        }
+
+        function resolveEnterAction(event, dialogs) {
+            if (event.ctrlKey || event.altKey || event.metaKey) return null;
+            const active = document.activeElement;
+            const nativeFocus = hasNativeEnterTarget(active);
+            if (dialogs.length) {
+                if (event.shiftKey || nativeFocus) return null;
+                const dialog = getForegroundDialog(dialogs);
+                return dialog ? findDialogDismissAction(dialog) : null;
             }
 
-            const isQuestionAction = button => isAvailable(button) && QUESTION_ACTION_LABELS.has(button.textContent.trim());
-            const inQuestion = [...(questionContext?.querySelectorAll('button, [role="button"]') || [])].find(isQuestionAction);
-            if (inQuestion) return inQuestion;
+            const panels = getEnterQuestionPanels();
+            if (!panels.length) return event.shiftKey || nativeFocus ? null : findTrainingPageAction();
+            const focused = panels.filter(panel => panel.contains(active));
+            const current = focused.length ? focused : panels;
+            if (current.length !== 1) return null;
 
-            return [...document.querySelectorAll('button, [role="button"]')].find(button =>
-                button.closest(QUESTION_FOOTER_SELECTOR) && isQuestionAction(button)) || null;
+            const panel = current[0];
+            const scopes = getQuestionActionScopes(panel, panels);
+            const focusIsScoped = panel.contains(active) || scopes.some(scope => scope.contains(active));
+            const answerField = focusIsScoped && active?.matches('input#answer, textarea#answer') && !active.form;
+            if (event.shiftKey && !(answerField && active.tagName === 'TEXTAREA')) return null;
+            if (nativeFocus) {
+                const answerShortcut = answerField && (active.tagName === 'INPUT' || event.shiftKey);
+                const choiceFocus = focusIsScoped && active.matches(CHOICE_INPUT_SELECTOR);
+                if (!answerShortcut && !choiceFocus) return null;
+            }
+            const owned = getPrimaryActionCandidates([panel]);
+            const candidates = (owned.length ? owned : getPrimaryActionCandidates(scopes)).filter(isAvailableAction);
+            return candidates.length === 1 ? candidates[0] : null;
         }
 
         // 选项 ID 代表选项身份，数字键按用户看到的物理顺序映射。
@@ -2994,6 +3120,41 @@
 
         const KeyboardManager = {
             isBound: false,
+            enterClaimed: false,
+            nativeEnterActivation: false,
+
+            resetEnter() {
+                this.enterClaimed = false;
+                this.nativeEnterActivation = false;
+            },
+
+            handleEnter(e, dialogs) {
+                if (this.enterClaimed || (e.repeat && this.nativeEnterActivation)) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    return;
+                }
+                if (e.repeat) return;
+
+                const action = resolveEnterAction(e, dialogs);
+                if (!action?.isConnected) {
+                    const focused = document.activeElement;
+                    if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey &&
+                        focused?.matches(DIALOG_BUTTON_SELECTOR + ', a[href], summary')) {
+                        this.nativeEnterActivation = dialogs.length ? dialogs.some(dialog => dialog.contains(focused)) :
+                            !!focused.closest(QUESTION_CARD_SELECTOR + ', ' + QUESTION_STEM_SELECTOR + ', ' + QUESTION_FOOTER_SELECTOR) ||
+                            focused === findTrainingPageAction();
+                    }
+                    this.trace('enter-no-target');
+                    return;
+                }
+
+                this.enterClaimed = true;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                this.trace('enter-target-found', { buttonId: action.id, buttonText: getActionLabel(action) });
+                action.click();
+            },
 
             trace(stage, details = {}) {
                 console.log('[ZNX-KBD]', stage, {
@@ -3018,6 +3179,10 @@
                 this.isBound = true;
                 this.trace('listener-registering', { target: 'window', capture: true });
 
+                window.addEventListener('keyup', e => {
+                    if (e.key === 'Enter' || e.keyCode === 13) this.resetEnter();
+                }, true);
+                window.addEventListener('blur', () => this.resetEnter());
                 window.addEventListener('keydown', (e) => {
                 const isDiagnosticKey = e.key === 'Enter' || /^[1-5]$/.test(e.key);
                 if (isDiagnosticKey) this.trace('keydown-received', {
@@ -3028,34 +3193,15 @@
                     isTrusted: e.isTrusted
                 });
 
-                // 先处理已确认的训练弹窗/过渡页，再进入题卡快捷键。
                 if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-                const isEnter = e.key === 'Enter' || e.keyCode === 13;
-                const dialogs = Array.from(document.querySelectorAll('.MuiDialog-root, [role="dialog"], .modal-dialog'))
-                    .filter(el => !el.closest('[aria-hidden="true"]') && isVisibleElement(el));
+                const dialogs = getOpenDialogs();
+                if (e.key === 'Enter' || e.keyCode === 13) {
+                    this.handleEnter(e, dialogs);
+                    return;
+                }
+                if (dialogs.length) return;
                 const questionContext = findQuestionInteractionContext();
-                const active = document.activeElement;
-                const isEditable = active?.matches('input, textarea, select, [role="textbox"]') || active?.isContentEditable;
-                if (dialogs.length) {
-                    // 只允许操作唯一的前台对话框，未知弹窗继续保留原生交互。
-                    const foreground = dialogs.filter(dialog => !dialogs.some(other => dialog !== other && dialog.contains(other)));
-                    const action = foreground.length === 1 ? findTrainingDialogAction(foreground[0]) : null;
-                    if (isEnter && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !isEditable && action) {
-                        e.preventDefault();
-                        e.stopImmediatePropagation();
-                        if (!e.repeat) action.click();
-                    }
-                    return;
-                }
-                const trainingAction = isEnter && !isEditable ? findTrainingPageAction() : null;
-                if (isEnter && e.repeat) {
-                    if (!isEditable && !e.ctrlKey && !e.altKey && !e.metaKey && (trainingAction || questionContext)) {
-                        e.preventDefault();
-                        e.stopImmediatePropagation();
-                    }
-                    return;
-                }
-                if (!questionContext && !trainingAction) {
+                if (!questionContext) {
                     if (isDiagnosticKey) this.trace('ignored-no-question-context', { key: e.key });
                     return;
                 }
@@ -3080,27 +3226,7 @@
                 );
                 const isInAnyInput = isMultilineInput || isSingleLineInput;
 
-                // 3. 回车键 Primary Action 智能代理
-                if (e.key === 'Enter' || e.keyCode === 13) {
-                    // 多行 TEXTAREA 内未按 Shift 时交由原生换行
-                    if (isMultilineInput && !e.shiftKey) {
-                        this.trace('ignored-multiline-input', { key: e.key });
-                        return;
-                    }
-
-                    const primaryBtn = trainingAction || findPrimaryActionButton(questionContext);
-                    if (primaryBtn && document.body.contains(primaryBtn)) {
-                        this.trace('enter-target-found', { buttonId: primaryBtn.id, buttonText: (primaryBtn.innerText || primaryBtn.textContent || '').trim() });
-                        e.preventDefault();
-                        e.stopImmediatePropagation();
-                        primaryBtn.click();
-                        console.log('⚡ [ZhiNengX] 回车触发行动按键:', (primaryBtn.innerText || primaryBtn.textContent || '').trim());
-                        return;
-                    }
-                    this.trace('enter-no-target', { key: e.key });
-                }
-
-                // 4. 数字键 1~5 物理纵向位置自然绑定
+                // 3. 数字键 1~5 物理纵向位置自然绑定
                 if (isInAnyInput) {
                     if (isDiagnosticKey) this.trace('ignored-editable-input', { key: e.key });
                     return;

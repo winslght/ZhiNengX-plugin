@@ -23,7 +23,8 @@ async function verifyTrainingInteractions(browser) {
     try {
         await page.setContent(`<style>
             .MuiDialog-root { position:fixed; inset:0; background:rgba(0,0,0,.5); }
-            .MuiDialog-paper { background:white; margin:30px; width:600px; padding:20px; }
+            .MuiDialog-paper { background:white; margin:30px; width:min(600px,80vw); padding:20px; }
+            .modal-x { float:right; margin-top:-12px; }
             .ItuNqoKx0AHwZ4oyhli0G, ._1OqlLiE-C2ze43rNGNzdNy { background:white; padding:20px; }
         </style><div id="root"><div id="weaknessDisplayContainer">突破口</div>
             <button class="_3PKnc6pEGu7N8s8HYfTF2G">开始训练</button>
@@ -47,36 +48,130 @@ async function verifyTrainingInteractions(browser) {
             document.body.addEventListener('keydown', () => clicks.leaked++);
             window.showDialog = (kind, disabled = false) => {
                 const overlay = document.createElement('div'); overlay.className = 'MuiDialog-root';
-                overlay.innerHTML = `<div class="MuiDialog-paper" role="dialog">
-                    <div class="MuiDialogTitle-root">${kind === 'review' ? '复习提要' : kind === 'notes' ? '「学长建议：如何作笔记」' : ''}</div>
+                const svg = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path></svg>';
+                const hasX = ['review', 'badge', 'generic', 'info', 'decision', 'alert', 'twoIcons'].includes(kind);
+                const icon = '<button type="button" class="modal-x" data-dismiss-probe ' +
+                    (kind === 'badge' ? 'id="badgePageCloseIcon" ' : '') + (disabled ? 'disabled' : '') + '>' + svg + '</button>';
+                const footer = {
+                    review:'<button id="closeBasicKnowledgeModal" data-dismiss-probe>关闭</button>',
+                    labeled:'<button aria-label="关闭对话框" data-dismiss-probe></button>',
+                    info:'<button id="close">知道了</button>',
+                    decision:'<button id="close">确认</button>',
+                    unknown:'<button>其他操作</button>',
+                    notes:'<button>其他操作</button>',
+                    ambiguous:'<button data-dismiss-probe>关闭</button><button aria-label="关闭" data-dismiss-probe>×</button>'
+                }[kind] || '';
+                overlay.innerHTML = `<div class="MuiDialog-paper" role="${kind === 'alert' ? 'alertdialog' : 'dialog'}" tabindex="-1">
+                    <div class="MuiDialogTitle-root">
+                        ${hasX ? icon : ''}${kind === 'twoIcons' ? icon : ''}
+                        <h2>${kind === 'review' ? '改了标题的复习页' : kind === 'notes' ? '「学长建议：如何作笔记」' : '任意标题'}</h2></div>
                     <div class="MuiDialogContent-root">${kind === 'badge' ? '成功攻克突破口' : '正文'}</div>
-                    <div class="MuiDialogActions-root"><button ${disabled ? 'disabled' : ''} id="${kind === 'review' ? 'closeBasicKnowledgeModal' : kind === 'badge' ? 'badgePageCloseIcon' : 'otherClose'}">关闭</button></div>
+                    <div class="MuiDialogActions-root">${footer}</div>
                 </div>`;
-                overlay.querySelector('button').onclick = () => { clicks.close++; overlay.remove(); };
+                overlay.querySelectorAll('[data-dismiss-probe]').forEach(button => {
+                    button.onclick = () => {
+                        clicks.close++;
+                        window.closedWith = button.id;
+                        overlay.remove();
+                        if (window.focusNextOnClose) document.querySelector('#next').focus();
+                    };
+                });
                 document.body.append(overlay); refreshTrainingStyles();
+                overlay.firstElementChild.focus();
             };
         });
-        for (const kind of ['review', 'badge']) {
+        for (const kind of ['review', 'badge', 'generic', 'labeled', 'info']) {
+            if (kind === 'generic') await page.setViewportSize({width:390,height:720});
             await page.evaluate(kind => showDialog(kind), kind);
             const before = await page.evaluate(() => ({...clicks}));
-            await page.keyboard.press('Enter');
+            await page.keyboard.down('Enter');
             const after = await page.evaluate(() => ({...clicks}));
             assert.equal(after.close, before.close + 1);
+            if (kind === 'review') assert.equal(await page.evaluate(() => closedWith), 'closeBasicKnowledgeModal');
             assert.equal(after.next, before.next, 'closing dialog must not click underlying continue');
             assert.equal(after.leaked, before.leaked, 'handled Enter must not reach host handlers');
-            await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', repeat:true, bubbles:true, cancelable:true })));
+            await page.keyboard.down('Enter');
             assert.equal(await page.evaluate(() => clicks.next), before.next, 'held Enter cannot advance after closing');
             assert.equal(await page.evaluate(() => clicks.leaked), before.leaked, 'held Enter must not leak to host handlers');
+            await page.keyboard.up('Enter');
             await page.keyboard.press('Enter');
             assert.equal(await page.evaluate(() => clicks.next), before.next + 1, 'next physical Enter continues');
+            if (kind === 'generic') await page.setViewportSize({width:1280,height:900});
         }
-        for (const kind of ['unknown', 'notes', 'badge']) {
+        for (const kind of ['unknown', 'notes', 'badge', 'decision', 'alert', 'ambiguous', 'twoIcons']) {
             await page.evaluate(kind => showDialog(kind, kind === 'badge'), kind);
             const before = await page.evaluate(() => ({...clicks}));
             await page.keyboard.press('Enter');
+            assert.equal(await page.evaluate(() => clicks.close), before.close, 'ambiguous/disabled/decision dialog keeps native behavior');
             assert.equal(await page.evaluate(() => clicks.next), before.next, 'unknown/disabled modal isolates background');
             await page.evaluate(() => document.querySelector('.MuiDialog-root').remove());
         }
+        await page.evaluate(() => {
+            showDialog('decision');
+            const button = document.querySelector('#close');
+            button.setAttribute('aria-label','关闭');
+            document.querySelector('.MuiDialogContent-root').append(button);
+        });
+        await page.keyboard.press('Enter');
+        assert.equal(await page.locator('.MuiDialog-root').count(),1,'visible confirmation wins over misleading close metadata');
+        await page.locator('.MuiDialog-root').evaluate(dialog => dialog.remove());
+        for (const where of ['left', 'body', 'nested-header']) {
+            await page.evaluate(where => {
+                showDialog('generic');
+                const icon = document.querySelector('[data-dismiss-probe]');
+                if (where === 'left') icon.style.cssFloat = 'left';
+                else {
+                    const content = document.querySelector('.MuiDialogContent-root');
+                    if (where === 'body') content.append(icon);
+                    else {
+                        const header = document.createElement('header');
+                        header.style.marginTop='160px';
+                        header.append(icon);
+                        content.append(header);
+                    }
+                }
+            }, where);
+            await page.keyboard.press('Enter');
+            assert.equal(await page.locator('.MuiDialog-root').count(),1,'icon alone outside the title corner is insufficient');
+            await page.locator('.MuiDialog-root').evaluate(dialog => dialog.remove());
+        }
+        await page.evaluate(() => {
+            showDialog('generic');
+            const other = document.createElement('button');
+            other.textContent = '展开详情';
+            other.onclick = () => window.detailsOpened = true;
+            document.querySelector('.MuiDialogContent-root').append(other);
+            other.focus();
+        });
+        await page.keyboard.press('Enter');
+        assert.equal(await page.evaluate(() => detailsOpened),true, 'a focused button keeps native Enter');
+        assert.equal(await page.locator('.MuiDialog-root').count(),1);
+        await page.evaluate(() => document.querySelector('.MuiDialog-root').remove());
+        for (const focusedClose of [false, true]) {
+            await page.evaluate(focusedClose => {
+                window.focusNextOnClose = true;
+                showDialog('generic');
+                if (focusedClose) document.querySelector('[data-dismiss-probe]').focus();
+            }, focusedClose);
+            const before = await page.evaluate(() => clicks.next);
+            await page.keyboard.down('Enter');
+            assert.equal(await page.locator('.MuiDialog-root').count(),0);
+            assert.equal(await page.evaluate(() => document.activeElement.id),'next');
+            await page.keyboard.down('Enter');
+            assert.equal(await page.evaluate(() => clicks.next),before,'focused continue stays idle during held Enter');
+            await page.keyboard.up('Enter');
+            await page.keyboard.press('Enter');
+            assert.equal(await page.evaluate(() => clicks.next),before+1);
+            await page.locator('#next').evaluate(button => button.blur());
+        }
+        await page.evaluate(() => {
+            window.focusNextOnClose = false;
+            showDialog('generic');
+            showDialog('labeled');
+        });
+        await page.keyboard.press('Enter');
+        assert.equal(await page.locator('.MuiDialog-root').count(),2,'two independent foreground candidates are ambiguous');
+        await page.locator('.MuiDialog-root').evaluateAll(dialogs => dialogs.forEach(dialog => dialog.remove()));
         await page.evaluate(() => showDialog('badge'));
         for (const key of ['Control+Enter', 'Alt+Enter', 'Meta+Enter', 'Shift+Enter']) await page.keyboard.press(key);
         assert.equal(await page.locator('.MuiDialog-root').count(), 1, 'modified Enter must not close modal');
@@ -95,6 +190,10 @@ async function verifyTrainingInteractions(browser) {
         });
         assert.equal(await page.locator('.MuiDialog-root').count(), 1, 'IME confirmation must not close modal');
         await page.keyboard.press('Enter');
+        assert.equal(await page.locator('.MuiDialog-root').count(),1,'dialog containing an editable field stays open even after blur');
+        await page.locator('[role="dialog"] textarea').evaluate(input => input.remove());
+        await page.keyboard.press('Enter');
+        assert.equal(await page.locator('.MuiDialog-root').count(),0);
         await page.evaluate(() => {
             const hidden = document.createElement('div'); hidden.className='MuiDialog-root'; hidden.setAttribute('aria-hidden','true');
             hidden.innerHTML='<div role="dialog" style="visibility:visible">隐藏旧弹窗</div>'; document.body.append(hidden);
@@ -148,8 +247,67 @@ async function verifyTrainingInteractions(browser) {
         }
         await page.locator('#review-shell button').evaluate(button => { button.textContent='其他操作'; refreshTrainingStyles(); });
         assert.equal(await page.locator('[data-znx-review-test-shell], [data-znx-review-test-card], [data-znx-review-test-actions]').count(),0);
-        console.log('Training start/review/badge priority, repeat/IME/input isolation, scoped light/dark glass OK');
+        await verifyQuestionEnter(page);
+        console.log('Generic dialog close, physical Enter repeat/focus, scoped question actions and light/dark glass OK');
     } finally { await page.close(); }
+}
+
+async function verifyQuestionEnter(page) {
+    await page.goto('about:blank');
+    await page.setContent(`<div id="root">
+        <button id="checkAnswerButton" data-hit="outside">题卡外操作</button>
+        <section id="lesson"><div class="jumbotron" id="question">
+            <div name="ProblemItemElement">题目</div><input id="answer">
+            <button id="checkAnswerButton" data-hit="submit">提交答案</button>
+        </div>
+        <div class="_3jLKNSk4Ul7LVR29Wq-u_0 _3o6JR3i2OgvQiLQ1EHnFmQ" id="footer">
+            <button id="continueButton" data-hit="next">继续</button>
+        </div></section>
+    </div>`);
+    await page.evaluate(() => {
+        window.hits = [];
+        document.addEventListener('click', event => {
+            if (event.target.dataset.hit) hits.push(event.target.dataset.hit);
+        });
+    });
+    await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+    const hits = () => page.evaluate(() => [...window.hits]);
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await hits(),['submit'],'owned submit outranks outside ID and stale sibling footer');
+    await page.locator('#answer').focus();
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await hits(),['submit','submit'],'site answer input without form can still submit');
+    await page.locator('#question button').focus();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    assert.deepEqual(await hits(),['submit','submit','submit'],'focused submit activates once per physical key');
+    await page.locator('#question button').evaluate(button => { button.disabled=true; button.blur(); });
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await hits(),['submit','submit','submit'],'disabled owned submit does not fall through to a stale next');
+    await page.locator('#question button').evaluate(button => button.remove());
+    await page.keyboard.press('Enter');
+    assert.equal((await hits()).at(-1),'next','confirmed mobile sibling footer acts when the question has no owned button');
+    await page.locator('#footer').evaluate(footer => footer.insertAdjacentHTML('afterend',
+        '<div class="_255o8TXkq5lm9O2fXXei4W"><button id="tryAgainButton" data-hit="retry">再试一次</button></div>'));
+    const beforeAmbiguity = await hits();
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await hits(),beforeAmbiguity,'two visible sibling footers are ambiguous');
+    await page.locator('#footer + div').evaluate(footer => footer.remove());
+    await page.locator('#lesson').evaluate(lesson => lesson.insertAdjacentHTML('afterend',
+        '<section><div class="jumbotron"><div name="ProblemItemElement">另一题</div><button id="continueButton" data-hit="other">继续</button></div></section>'));
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await hits(),beforeAmbiguity,'two visible question panels have no default action');
+    await page.locator('#answer').focus();
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await hits(),[...beforeAmbiguity,'next'],'focus inside one question determines the matching sibling footer');
+    await page.locator('#answer').evaluate(answer => {
+        answer.outerHTML = '<form><input id="answer"><button type="submit" data-hit="native">提交答案</button></form>';
+        document.querySelector('form').onsubmit = event => { event.preventDefault(); hits.push('form'); };
+    });
+    await page.locator('#answer').focus();
+    await page.keyboard.press('Enter');
+    assert.deepEqual((await hits()).slice(-2),['native','form'],'focused standard form uses native implicit submit once');
 }
 module.exports = { verifyTrainingInteractions };
 if (require.main === module) (async () => {
