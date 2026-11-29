@@ -254,10 +254,17 @@ async function verifyTrainingInteractions(browser) {
                 [getComputedStyle(el).backgroundColor, getComputedStyle(el).transform]);
             assert.deepEqual(shell, ['rgba(0, 0, 0, 0)', 'none']);
         }
+        await page.evaluate(() => {
+            window.reviewStarts = 0;
+            document.querySelector('#review-shell button').onclick = () => reviewStarts++;
+        });
+        await page.keyboard.press('Enter');
+        assert.equal(await page.evaluate(() => reviewStarts),1,'Enter starts the recognized comprehensive test');
         await page.locator('#review-shell button').evaluate(button => { button.textContent='其他操作'; refreshTrainingStyles(); });
         assert.equal(await page.locator('[data-znx-review-test-shell], [data-znx-review-test-card], [data-znx-review-test-actions]').count(),0);
         await verifyQuestionEnter(page);
-        console.log('Generic dialog close, physical Enter repeat/focus, scoped question actions and light/dark glass OK');
+        await verifyEnterFlowAndHints(browser);
+        console.log('Dialog close → next → submit, desktop key hints/mobile hide, repeat/focus, scoped actions and light/dark glass OK');
     } finally { await page.close(); }
 }
 
@@ -296,7 +303,17 @@ async function verifyQuestionEnter(page) {
     assert.deepEqual(await hits(),['submit','submit','submit'],'disabled owned submit does not fall through to a stale next');
     await page.locator('#question button').evaluate(button => button.remove());
     await page.keyboard.press('Enter');
-    assert.equal((await hits()).at(-1),'next','confirmed mobile sibling footer acts when the question has no owned button');
+    assert.deepEqual(await hits(),['submit','submit','submit'],'removed submit must not unlock the previously mounted next');
+    await page.locator('#footer button').evaluate(button => button.replaceWith(button.cloneNode(true)));
+    await page.keyboard.press('Enter');
+    assert.equal((await hits()).at(-1),'next','new result action in the mobile sibling footer can advance');
+    await page.locator('#question').evaluate(panel => panel.insertAdjacentHTML('beforeend',
+        '<button id="continueButton" data-hit="owned-next">继续</button>'));
+    await page.locator('#footer').evaluate(footer => footer.insertAdjacentHTML('beforeend',
+        '<button id="checkAnswerButton" data-hit="stale-submit">提交答案</button>'));
+    await page.keyboard.press('Enter');
+    assert.equal((await hits()).at(-1),'owned-next','an owned action outranks a stale submit in the sibling footer');
+    await page.locator('[data-hit="owned-next"], [data-hit="stale-submit"]').evaluateAll(buttons => buttons.forEach(button => button.remove()));
     await page.locator('#footer').evaluate(footer => footer.insertAdjacentHTML('afterend',
         '<div class="_255o8TXkq5lm9O2fXXei4W"><button id="tryAgainButton" data-hit="retry">再试一次</button></div>'));
     const beforeAmbiguity = await hits();
@@ -317,6 +334,117 @@ async function verifyQuestionEnter(page) {
     await page.locator('#answer').focus();
     await page.keyboard.press('Enter');
     assert.deepEqual((await hits()).slice(-2),['native','form'],'focused standard form uses native implicit submit once');
+}
+
+async function verifyEnterFlowAndHints(browser) {
+    const page = await browser.newPage({viewport:{width:1180,height:947}});
+    const softKeys = '#znx-key-hints kbd:not([hidden])';
+    try {
+        await page.setContent(`<style>
+            #root { padding:35px; max-width:600px; }
+            .MuiDialog-root { position:fixed; inset:0; background:#e2e8f0; padding:65px 60px; }
+            .MuiDialog-paper { background:white; width:520px; padding:32px; }
+            .MuiDialogActions-root { margin-top:22px; }
+            #options { display:flex; flex-direction:column; gap:15px; width:320px; margin:22px 0; }
+            #options label { display:block; padding:9px 15px; border:1px solid; }
+        </style><div id="root" aria-hidden="true">
+            <div class="jumbotron"><div name="ProblemItemElement">已判题的题干</div>
+                <button id="checkAnswerButton" data-hit="old-submit" style="display:none">提交答案</button>
+            </div>
+            <div class="_3o6JR3i2OgvQiLQ1EHnFmQ"><button id="solutionButton" data-hit="view">查看题解</button>
+                <button id="continueButton" data-hit="next">继续</button>
+            </div>
+        </div><div class="MuiDialog-root"><div class="MuiDialog-paper" role="dialog" tabindex="-1">
+            <div class="MuiDialogTitle-root"><h2>题目解析</h2></div>
+            <div id="solution">解析内容</div>
+            <div class="MuiDialogActions-root">
+                <button type="button" data-znx-copy-solution data-hit="copy">复制题目及解析</button>
+                <button type="button" id="closeSolutionModalButton" data-hit="guess">我是猜对的</button>
+                <button type="button" id="closeSolutionModalButton" data-hit="close">关闭</button>
+            </div>
+        </div></div>`);
+        await page.evaluate(() => {
+            window.hits = [];
+            const root = document.getElementById('root');
+            document.querySelector('[role="dialog"]').focus();
+            document.addEventListener('click', event => {
+                const action = event.target.dataset.hit;
+                if (!action) return;
+                hits.push(action);
+                if (action === 'close') {
+                    document.querySelector('.MuiDialog-root').remove();
+                    root.removeAttribute('aria-hidden');
+                }
+                if (action === 'next') {
+                    root.innerHTML = `<div class="jumbotron"><div name="ProblemItemElement">新题</div>
+                        <div id="options">
+                            <label id="choiceButtonB" style="order:2"><input type="radio" name="choice">乙</label>
+                            <label id="choiceButtonA" style="order:1"><input type="radio" name="choice">甲</label>
+                        </div><button id="checkAnswerButton" data-hit="submit" disabled>提交答案</button></div>`;
+                    root.addEventListener('change', () => root.querySelector('#checkAnswerButton').disabled = false);
+                }
+            });
+        });
+        await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+        function hintAt(key, selector) {
+            return page.waitForFunction(({ key, selector, softKeys }) => {
+                const target = document.querySelector(selector);
+                const badge = Array.from(document.querySelectorAll(softKeys)).find(node => node.textContent === key);
+                if (!target || !badge) return false;
+                const a = target.getBoundingClientRect(), b = badge.getBoundingClientRect();
+                return Math.abs(a.right + 5 - b.right) < 2 && Math.abs(a.top - 8 - b.top) < 2;
+            }, {key,selector,softKeys});
+        }
+        const hits = () => page.evaluate(() => [...window.hits]);
+        await hintAt('Enter','[data-hit="close"]');
+        assert.equal(await page.locator('[data-hit="close"]').innerText(),'关闭');
+        assert.equal(await page.locator('#znx-key-hints').evaluate(layer => getComputedStyle(layer).pointerEvents),'none');
+        await page.locator('[data-hit="copy"]').focus();
+        await page.waitForFunction(selector => !document.querySelector(selector),softKeys);
+        await page.locator('[role="dialog"]').focus();
+        await hintAt('Enter','[data-hit="close"]');
+        await page.keyboard.down('Enter');
+        await page.keyboard.down('Enter');
+        await page.keyboard.up('Enter');
+        assert.deepEqual(await hits(),['close'],'one physical Enter closes without copying, guessing, or advancing');
+        await hintAt('Enter','#continueButton');
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await hits(),['close','next']);
+        await hintAt('1','#choiceButtonA');
+        await hintAt('2','#choiceButtonB');
+        assert.equal(await page.locator('#choiceButtonA').innerText(),'甲','numeric hints stay outside the option label');
+        assert.deepEqual(await page.locator(softKeys).allTextContents(),['1','2']);
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await hits(),['close','next'],'disabled submit waits for an answer');
+        await page.keyboard.press('2');
+        assert.equal(await page.locator('#choiceButtonB input').isChecked(),true);
+        await hintAt('Enter','#checkAnswerButton');
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await hits(),['close','next','submit']);
+        await page.evaluate(() => {
+            const panel = document.querySelector('.jumbotron');
+            panel.insertAdjacentHTML('beforeend','<button id="continueButton" data-hit="result" disabled>继续</button>');
+            panel.querySelector('#checkAnswerButton').click();
+            panel.querySelector('#checkAnswerButton').remove();
+            panel.querySelector('#continueButton').disabled = false;
+        });
+        await hintAt('Enter','#continueButton');
+        await page.keyboard.press('Enter');
+        assert.deepEqual((await hits()).slice(-2),['submit','result'],'a result button enabled in place can advance');
+    } finally {
+        await page.close();
+    }
+
+    const mobile = await browser.newPage({viewport:{width:390,height:720},isMobile:true,hasTouch:true});
+    try {
+        await mobile.setContent('<meta name="viewport" content="width=device-width"><div id="root"><div class="jumbotron">' +
+            '<div name="ProblemItemElement">题目</div><input id="answer"><button id="checkAnswerButton">提交答案</button></div></div>');
+        await mobile.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+        assert.equal(await mobile.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches),false);
+        assert.equal(await mobile.locator('#znx-key-hints').count(),0,'touch-only mobile does not show shortcut hints');
+    } finally {
+        await mobile.close();
+    }
 }
 module.exports = { verifyTrainingInteractions };
 if (require.main === module) (async () => {
