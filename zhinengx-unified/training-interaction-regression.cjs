@@ -264,7 +264,8 @@ async function verifyTrainingInteractions(browser) {
         assert.equal(await page.locator('[data-znx-review-test-shell], [data-znx-review-test-card], [data-znx-review-test-actions]').count(),0);
         await verifyQuestionEnter(page);
         await verifyEnterFlowAndHints(browser);
-        console.log('Dialog close → next → submit, desktop key hints/mobile hide, repeat/focus, scoped actions and light/dark glass OK');
+        await verifyHomeEnter(browser);
+        console.log('Dialog close → next → submit, inline Enter/home entry, glass option hints/mobile hide, repeat/focus OK');
     } finally { await page.close(); }
 }
 
@@ -380,26 +381,35 @@ async function verifyEnterFlowAndHints(browser) {
                         <div id="options">
                             <label id="choiceButtonB" style="order:2"><input type="radio" name="choice">乙</label>
                             <label id="choiceButtonA" style="order:1"><input type="radio" name="choice">甲</label>
-                        </div><button id="checkAnswerButton" data-hit="submit" disabled>提交答案</button></div>`;
+                        </div><button id="checkAnswerButton" data-hit="submit" style="width:110px;font-size:20px" disabled>提交答案</button></div>`;
                     root.addEventListener('change', () => root.querySelector('#checkAnswerButton').disabled = false);
                 }
             });
         });
+        const close = page.getByRole('button',{name:'关闭',exact:true});
+        const originalCloseWidth = await close.evaluate(button => button.getBoundingClientRect().width);
         await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
         function hintAt(key, selector) {
             return page.waitForFunction(({ key, selector, softKeys }) => {
                 const target = document.querySelector(selector);
+                if (key === 'Enter') return target?.hasAttribute('data-znx-enter-hint') &&
+                    getComputedStyle(target,'::after').content.includes('(Enter)');
                 const badge = Array.from(document.querySelectorAll(softKeys)).find(node => node.textContent === key);
                 if (!target || !badge) return false;
                 const a = target.getBoundingClientRect(), b = badge.getBoundingClientRect();
-                return Math.abs(a.right + 5 - b.right) < 2 && Math.abs(a.top - 8 - b.top) < 2;
+                return Math.abs(a.right + 8 - b.left) < 2 &&
+                    Math.abs((a.top+a.bottom)/2 - (b.top+b.bottom)/2) < 2;
             }, {key,selector,softKeys});
         }
         const hits = () => page.evaluate(() => [...window.hits]);
         await hintAt('Enter','[data-hit="close"]');
         assert.equal(await page.locator('[data-hit="close"]').innerText(),'关闭');
+        assert.ok(await close.evaluate(button => button.getBoundingClientRect().width) > originalCloseWidth + 20,
+            'Enter suffix expands the ordinary action button');
+        assert.equal(await page.locator('#znx-key-hints kbd').filter({hasText:'Enter'}).count(),0,'no detached Enter badge');
         assert.equal(await page.locator('#znx-key-hints').evaluate(layer => getComputedStyle(layer).pointerEvents),'none');
         await page.locator('[data-hit="copy"]').focus();
+        await page.waitForFunction(() => !document.querySelector('[data-znx-enter-hint]'));
         await page.waitForFunction(selector => !document.querySelector(selector),softKeys);
         await page.locator('[role="dialog"]').focus();
         await hintAt('Enter','[data-hit="close"]');
@@ -414,11 +424,28 @@ async function verifyEnterFlowAndHints(browser) {
         await hintAt('2','#choiceButtonB');
         assert.equal(await page.locator('#choiceButtonA').innerText(),'甲','numeric hints stay outside the option label');
         assert.deepEqual(await page.locator(softKeys).allTextContents(),['1','2']);
+        const paint = () => page.locator(softKeys).first().evaluate(badge => {
+            const style = getComputedStyle(badge);
+            return [style.backgroundColor,style.backdropFilter,style.color];
+        });
+        assert.deepEqual(await paint(),['rgba(255, 255, 255, 0.5)','blur(10px)','rgb(68, 68, 68)']);
+        await page.evaluate(() => {
+            document.documentElement.style.setProperty('--znx-glass-rgb','14, 14, 14');
+            document.documentElement.style.setProperty('--znx-tab-text','#eee');
+        });
+        assert.deepEqual(await paint(),['rgba(14, 14, 14, 0.5)','blur(10px)','rgb(238, 238, 238)']);
+        await page.locator('#options').evaluate(options => options.style.width='100vw');
+        await page.waitForFunction(selector => !document.querySelector(selector),softKeys);
+        await page.locator('#options').evaluate(options => options.style.removeProperty('width'));
+        await hintAt('2','#choiceButtonB');
         await page.keyboard.press('Enter');
         assert.deepEqual(await hits(),['close','next'],'disabled submit waits for an answer');
         await page.keyboard.press('2');
         assert.equal(await page.locator('#choiceButtonB input').isChecked(),true);
         await hintAt('Enter','#checkAnswerButton');
+        const submitFits = await page.locator('#checkAnswerButton').evaluate(button =>
+            button.getBoundingClientRect().width > 110 && button.scrollWidth <= button.clientWidth + 1);
+        assert.equal(submitFits,true,'fixed-width buttons expand enough to contain their Enter suffix');
         await page.keyboard.press('Enter');
         assert.deepEqual(await hits(),['close','next','submit']);
         await page.evaluate(() => {
@@ -442,8 +469,86 @@ async function verifyEnterFlowAndHints(browser) {
         await mobile.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
         assert.equal(await mobile.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches),false);
         assert.equal(await mobile.locator('#znx-key-hints').count(),0,'touch-only mobile does not show shortcut hints');
+        assert.equal(await mobile.locator('[data-znx-enter-hint]').count(),0);
     } finally {
         await mobile.close();
+    }
+}
+
+async function verifyHomeEnter(browser) {
+    const page = await browser.newPage({viewport:{width:1023,height:850}});
+    try {
+        const base = 'https://replay.invalid';
+        const html = `<div id="root" style="padding:30px"><div role="tablist">
+            <button id="modulePageTabs训练" type="button" role="tab" aria-selected="true">训练</button></div>
+            <div id="bottomButton" style="margin-top:28px"><div class="MuiButtonGroup-root" style="display:inline-flex">
+                <button id="home-action" type="button" data-hit="entry" style="text-transform:uppercase">进入测试</button>
+                <button id="home-dropdown" type="button" data-hit="dropdown"><svg width="12" height="12"><path d="M0,2 L6,8 L12,2"></path></svg></button>
+            </div></div></div>`;
+        await page.route(base + '/**', route => route.fulfill({contentType:'text/html;charset=utf-8',body:html}));
+        await page.goto(base + '/module');
+        await page.evaluate(() => {
+            window.hits=[];
+            document.addEventListener('click', e => {
+                const name=e.target.closest('button')?.dataset.hit;
+                if(name) hits.push(name);
+            });
+        });
+        const main = page.locator('#home-action');
+        const showHint = () => page.waitForFunction(() => !!document.querySelector('#home-action[data-znx-enter-hint]'));
+        const noHint = () => page.waitForFunction(() => !document.querySelector('[data-znx-enter-hint]'));
+        const hits = () => page.evaluate(() => [...window.hits]);
+        await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+        await showHint();
+        assert.equal(await main.innerText(),'进入测试');
+        assert.equal(await main.evaluate(button => getComputedStyle(button,'::after').textTransform),'none');
+        await page.keyboard.down('Enter');
+        await page.keyboard.down('Enter');
+        await page.keyboard.up('Enter');
+        assert.deepEqual(await hits(),['entry']);
+        await main.evaluate(button => button.textContent='下一个突破口');
+        await showHint();
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await hits(),['entry','entry']);
+
+        await page.locator('#home-dropdown').focus();
+        await noHint();
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await hits(),['entry','entry','dropdown'],'focused dropdown keeps its native action');
+        await page.locator('#home-dropdown').evaluate(button => button.blur());
+        await page.evaluate(() => document.body.insertAdjacentHTML('beforeend',
+            '<div id="dashboard" style="position:fixed;inset:0;z-index:9999;background:white">大屏</div>'));
+        await noHint();
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await hits(),['entry','entry','dropdown'],'home action behind overlay is unavailable');
+        await page.locator('#dashboard').evaluate(node => node.remove());
+        await showHint();
+        await page.locator('#modulePageTabs训练').evaluate(tab => tab.setAttribute('aria-selected','false'));
+        await noHint();
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await hits(),['entry','entry','dropdown'],'only the training tab may start training');
+        await page.locator('#modulePageTabs训练').evaluate(tab => tab.setAttribute('aria-selected','true'));
+        await showHint();
+        await main.evaluate(button => button.disabled=true);
+        await noHint();
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await hits(),['entry','entry','dropdown']);
+        await main.evaluate(button => {
+            button.disabled=false;
+            button.insertAdjacentHTML('afterend','<button id="duplicate" type="button" data-hit="duplicate">进入测试</button>');
+        });
+        await noHint();
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await hits(),['entry','entry','dropdown'],'ambiguous training starters are not selected');
+        await page.locator('#duplicate').evaluate(button => button.remove());
+        await showHint();
+
+        await page.goto(base + '/exam');
+        await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+        await page.waitForFunction(() => !!document.getElementById('znx-key-hints-style'));
+        await noHint();
+    } finally {
+        await page.close();
     }
 }
 module.exports = { verifyTrainingInteractions };

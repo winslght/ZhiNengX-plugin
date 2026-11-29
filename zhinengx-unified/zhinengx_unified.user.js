@@ -1422,7 +1422,7 @@
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.8', modifiedAt: '2026-11-29 16:38:31' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.9', modifiedAt: '2026-11-29 17:04:36' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -2948,6 +2948,13 @@
                 !button.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(button);
         }
 
+        function getUncoveredControlRect(control) {
+            const rect = control?.getBoundingClientRect();
+            if (!rect) return null;
+            const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            return hit && control.contains(hit) ? rect : null;
+        }
+
         function getOpenDialogs() {
             return Array.from(document.querySelectorAll(DIALOG_SELECTOR)).filter(dialog =>
                 !dialog.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(dialog));
@@ -3028,6 +3035,16 @@
                 footerButton === competingActions[0] && plainFooterButton ? icons[0] : null;
         }
 
+        function findHomeTrainingAction() {
+            if (!/^\/(?:module\/?)?$/.test(location.pathname)) return null;
+            const tab = document.querySelector('#root #modulePageTabs训练[aria-selected="true"]');
+            if (!isAvailableAction(tab)) return null;
+            const entryLabel = /^(?:下一个突破口|(?:开始|进入|继续)(?:专项)?(?:训练|测试|刷题|做题))$/;
+            const entries = Array.from(document.querySelectorAll('#root #bottomButton .MuiButtonGroup-root > button'))
+                .filter(button => entryLabel.test(getActionLabel(button)) && isAvailableAction(button));
+            return entries.length === 1 && getUncoveredControlRect(entries[0]) ? entries[0] : null;
+        }
+
         function findTrainingPageAction() {
             const candidates = (selector, label) => Array.from(document.querySelectorAll(selector))
                 .filter(button => getActionLabel(button) === label && isAvailableAction(button));
@@ -3041,6 +3058,7 @@
             const start = anchor && !anchor.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(anchor)
                 ? candidates(TRAINING_START_SELECTOR, '开始训练') : [];
             const actions = start.length ? start : candidates(TRAINING_CONTINUE_SELECTOR, '继续');
+            if (!actions.length) return findHomeTrainingAction();
             return actions.length === 1 ? actions[0] : null;
         }
 
@@ -3194,31 +3212,61 @@
 
         function setupKeyboardHints() {
             const desktop = window.matchMedia('(hover: hover) and (pointer: fine)');
+            const enterHintAttr = 'data-znx-enter-hint';
+            const style = document.createElement('style');
+            style.id = 'znx-key-hints-style';
+            style.textContent = `
+                [data-znx-enter-hint] { white-space: nowrap; min-inline-size: max-content; }
+                [data-znx-enter-hint]::after {
+                    content: "(Enter)";
+                    content: "(Enter)" / "";
+                    display: inline-block;
+                    flex: none;
+                    margin-inline-start: .42em;
+                    font-size: clamp(11px, .86em, 14px);
+                    font-weight: 500;
+                    text-transform: none;
+                    opacity: .72;
+                }
+            `;
             const layer = document.createElement('div');
             layer.id = 'znx-key-hints';
             layer.setAttribute('aria-hidden', 'true');
             layer.style.cssText = 'position:fixed;inset:0;z-index:2147483640;pointer-events:none;overflow:hidden';
-            const hints = ['Enter', '1', '2', '3', '4', '5'].map(key => {
+            const size = 24;
+            const gap = 8;
+            const hints = ['1', '2', '3', '4', '5'].map(key => {
                 const badge = document.createElement('kbd');
                 badge.textContent = key;
                 badge.hidden = true;
-                const width = key === 'Enter' ? 36 : 19;
-                badge.style.cssText = `position:absolute;box-sizing:border-box;width:${width}px;text-align:center;
-                    font:600 10px/16px system-ui,sans-serif;color:#fff;background:#27354b;
-                    border:1px solid #94a3b8;border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.25)`;
+                badge.style.cssText = `position:absolute;box-sizing:border-box;width:${size}px;height:${size}px;
+                    text-align:center;font:600 12px/22px system-ui,sans-serif;color:var(--znx-tab-text,#444);
+                    background:rgba(var(--znx-glass-rgb,255,255,255),.5);
+                    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+                    border:1px solid rgba(255,255,255,.3);border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.08)`;
                 layer.append(badge);
-                return { badge, width };
+                return badge;
             });
             let frame = null;
             let observed = new Set();
+            let enterTarget = null;
+
+            const moveEnterHint = target => {
+                if (enterTarget === target) return;
+                enterTarget?.removeAttribute(enterHintAttr);
+                enterTarget = target;
+                enterTarget?.setAttribute(enterHintAttr, '');
+            };
 
             const render = () => {
                 frame = null;
                 const dialogs = getOpenDialogs();
                 const choices = dialogs.length ? [] :
                     getChoiceShortcuts(findQuestionInteractionContext(), document.activeElement);
-                const targets = [resolveEnterAction({}, dialogs), ...choices.map(choice => choice?.option)];
-                const next = new Set(targets.filter(Boolean));
+                const action = resolveEnterAction({}, dialogs);
+                moveEnterHint(getUncoveredControlRect(action) ? action : null);
+                const targets = choices.map(choice => choice?.option);
+                const next = new Set([action, ...targets].filter(Boolean));
                 for (const target of observed) {
                     if (!next.has(target)) resize?.unobserve(target);
                 }
@@ -3227,14 +3275,16 @@
                 }
                 observed = next;
 
-                hints.forEach(({ badge, width }, index) => {
-                    const target = targets[index];
-                    const rect = target?.getBoundingClientRect();
-                    const hit = rect && document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-                    badge.hidden = !hit || !target.contains(hit);
+                const viewportWidth = document.documentElement.clientWidth;
+                const viewportHeight = document.documentElement.clientHeight;
+                hints.forEach((badge, index) => {
+                    const rect = targets[index]?.getBoundingClientRect();
+                    const y = rect ? rect.top + rect.height / 2 : 0;
+                    badge.hidden = !rect || rect.right <= 0 || rect.right + gap + size > viewportWidth ||
+                        y - size / 2 < 0 || y + size / 2 > viewportHeight;
                     if (badge.hidden) return;
-                    badge.style.left = Math.max(2, Math.min(rect.right - width + 5, window.innerWidth - width - 2)) + 'px';
-                    badge.style.top = Math.max(2, Math.min(rect.top - 8, window.innerHeight - 19)) + 'px';
+                    badge.style.left = rect.right + gap + 'px';
+                    badge.style.top = y - size / 2 + 'px';
                 });
             };
             const schedule = () => {
@@ -3251,17 +3301,21 @@
                     observed.clear();
                     if (frame !== null) cancelAnimationFrame(frame);
                     frame = null;
+                    moveEnterHint(null);
+                    style.remove();
                     layer.remove();
                     return;
                 }
+                if (!style.isConnected) document.head.append(style);
                 if (!layer.isConnected) document.body.append(layer);
                 mutations.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
                     attributeFilter: ['aria-hidden', 'hidden', 'inert', 'aria-disabled', 'disabled', 'class', 'style',
-                        'open', 'type', 'aria-label', 'aria-labelledby', 'id', 'name', 'readonly', 'data-znx-review-test-actions'] });
+                        'open', 'type', 'aria-label', 'aria-labelledby', 'aria-selected', 'id', 'name', 'readonly', 'data-znx-review-test-actions'] });
                 schedule();
             };
             desktop.addEventListener('change', syncDesktop);
             window.addEventListener('resize', schedule);
+            window.addEventListener('popstate', schedule);
             window.addEventListener('scroll', schedule, { capture: true, passive: true });
             for (const event of ['focusin', 'focusout', 'input', 'change', 'transitionend', 'animationend']) {
                 document.addEventListener(event, schedule, true);
