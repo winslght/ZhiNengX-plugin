@@ -11,7 +11,7 @@
 
 | 浅色模式 | 深色模式（Dark Reader） |
 | --- | --- |
-| [![浅色训练页：突破口毛玻璃卡片、Live2D 看板娘和考研倒计时](./ScreenShot_2026-11-18_180413_152.png)](./ScreenShot_2026-11-18_180413_152.png) | [![深色训练页：相同布局切换为深色毛玻璃，壁纸柔化](./ScreenShot_2026-11-18_181116_028.png)](./ScreenShot_2026-11-18_181116_028.png) |
+| [![浅色训练页：突破口毛玻璃卡片、Live2D 看板娘和考研倒计时](./dev_resources/screenshots/ScreenShot_2026-11-18_180413_152.png)](./dev_resources/screenshots/ScreenShot_2026-11-18_180413_152.png) | [![深色训练页：相同布局切换为深色毛玻璃，壁纸柔化](./dev_resources/screenshots/ScreenShot_2026-11-18_181116_028.png)](./dev_resources/screenshots/ScreenShot_2026-11-18_181116_028.png) |
 
 同一「突破口」训练页实拍，点击可看大图。美化助手提供毛玻璃卡片、壁纸、左侧看板娘和右侧倒计时，导出器在顶部提供「导出报告」和「数据图表」。
 
@@ -68,16 +68,16 @@
 
 ## 开发速览
 
-1. 克隆仓库，从 `develop` 创建 `feat/*` 或 `fix/*` 任务分支。两份 `.user.js` 是各自的开发入口。
+1. 克隆仓库，切到 `develop` 直接开发。两份 `.user.js` 是各自的开发入口。
 2. 按[本地调试 SOP](docs/DEVELOPMENT_WORKFLOW.md)配置 Tampermonkey 调试存根，让 `@require file://` 指向本机的源码。测试时只启用当前要验证的同类脚本，保存后刷新页面即可，无需推送。
 3. 用 Node.js 对改动脚本运行 `node --check`。若修改题目复制，运行 `node dev_resources/copy-solution-server.cjs`，打开 [localhost 回归页](http://localhost:8765/) 并点击「运行回归」。视觉问题可用快照保留原版与插件效果，再到真实页面检查浅色、深色与切题后的状态。
 4. 提交或开 PR 前，按[贡献指南](docs/CONTRIBUTING.md)记录复现步骤、改动效果和验证结果。
 
-详细流程见[本地开发与发版 SOP](docs/DEVELOPMENT_WORKFLOW.md)、[任务分支与回退 SOP](docs/GIT_DEVELOPMENT_SOP.md)和[分支及版本规范](docs/GIT_FLOW_SPECIFICATION.md)。从架构入手可先读[复制功能设计](docs/FEAT_COPY_PROBLEM_MARKDOWN.md)，再按[项目文档索引](docs/README.md)选择所需资料。
+详细流程见[本地开发与发版 SOP](docs/DEVELOPMENT_WORKFLOW.md)、[开发与回退 SOP](docs/GIT_DEVELOPMENT_SOP.md)和[分支及版本规范](docs/GIT_FLOW_SPECIFICATION.md)。从架构入手可先读[复制功能设计](docs/FEAT_COPY_PROBLEM_MARKDOWN.md)，再按[项目文档索引](docs/README.md)选择所需资料。
 
 ## 发行与更新日志
 
-正式版从 `main` 发布，每次发行附上**两个插件的脚本**与更新日志。公测版从 `beta` 发布，`develop` 用于集成与本地测试。各插件的实际版本以脚本头部 `@version` 为准。
+独立版按 `develop` → `beta` → `main` 流转，合并版按 `master` → `master-beta` → `main` 流转。公测和正式版在对应的目标分支封版，发布时附上本次发行的脚本和更新日志。各插件的实际版本以脚本头部 `@version` 为准。
 
 [最新正式版](https://github.com/winslght/ZhiNengX-plugin/releases/latest) · [全部发行版](https://github.com/winslght/ZhiNengX-plugin/releases) · [更新日志](CHANGELOG.md) · [已知问题与路线图](docs/ROADMAP_AND_ISSUES.md)
 

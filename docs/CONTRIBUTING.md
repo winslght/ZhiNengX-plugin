@@ -11,7 +11,7 @@
 
 ## 开发与验证
 
-1. Fork 并克隆仓库，从最新 `develop` 创建 `feat/*` 或 `fix/*`。分支、版本和回退规则见 [Git 流程规范](GIT_FLOW_SPECIFICATION.md)与[任务分支 SOP](GIT_DEVELOPMENT_SOP.md)。
+1. Fork 并克隆仓库，在 `develop`（独立版）或 `master`（合并版）直接开发。分支、版本和回退规则见 [Git 流程规范](GIT_FLOW_SPECIFICATION.md)与[开发与回退 SOP](GIT_DEVELOPMENT_SOP.md)。
 2. 用[本地调试 SOP](DEVELOPMENT_WORKFLOW.md)配置脚本管理器，刷新知能行页面验证。开发分支上的安装版本 `@version` 由发布流程统一管理。修改美化助手供本地试用时，按[项目协作规范](../AGENTS.md)同步 DEV 版本和源码时间。
 3. 根据改动选择验证。脚本先过 `node --check`。复制能力跑[浏览器回归夹具](../dev_resources/README.md)，检查公式、图片、空内容和剪贴板降级。视觉改动检查亮暗模式及切题后的状态。快照采集器可运行 `node dev_resources/snapshots/selfcheck.js`。
 4. 保持改动集中，提交前核对差异。请勿提交含个人路径的调试存根、账号数据、未脱敏的快照或浏览器会话内容。
@@ -19,7 +19,7 @@
 ## 提交 Pull Request
 
 1. 提交使用双语格式 `<type>(<scope>): <English description> / <中文说明>`。同一阶段的相关改动尽量合成一次有意义的提交。
-2. PR 目标选择 `develop`，关联相应 Issue，说明改动前后的行为、如何验证、仍待验证的场景。界面改动可附脱敏的前后截图。
+2. PR 目标选择对应的开发分支（独立版 `develop`，合并版 `master`），关联相应 Issue，说明改动前后的行为、如何验证、仍待验证的场景。界面改动可附脱敏的前后截图。
 3. 需求涉及两个插件时，注明各自改动和影响。影响用户可见行为时，准备「修复」「优化」「新增」「已知问题」更新说明。没有已知问题时明确写「暂无已知问题」，未实测的场景单独交代。
 
 贡献遵循项目的 [MIT 许可证](../LICENSE)。开发、发布及其他细则见[文档索引](README.md)。

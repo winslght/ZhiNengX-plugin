@@ -33,41 +33,22 @@
 
 ---
 
-## 🌿 2. Git Flow 分支模型与版本号规则
+## 🌿 2. 分支流转
 
-- **`main` 分支**：唯一的线上生产分支，只接受经过完整验证的代码。保持 100% 稳健无 BUG。
-- **`develop` 分支**：常驻开发与集成分支。所有日常编码、`feature/*` 分支合并均在此分支汇总。
-- **`release/*` 分支**：预发布封版分支（如 `release/v8.2.0`）。修改 Header 中的 `@version` 与 `CHANGELOG.md` 均在此分支进行。
-- **`hotfix/*` 分支**：线上紧急修复分支（如 `hotfix/v8.1.1`）。从 `main` 拉出急救，合回 `main` 与 `develop`。
-- **版本号修改规则**：
-  - **在 `develop` 和 `feature/*` 分支上编码与多次 Commit 时，严格禁止改动 Header 中的 `@version`**！
-  - 只有在拉出 `release/*` 或 `hotfix/*` 分支封版准备发布时，才**单次自增版本号**。
+| 版本 | 开发 | 公测 | 正式发布 |
+| --- | --- | --- | --- |
+| 独立美化与导出 | `develop` | `beta` | `main` |
+| 合并版 | `master` | `master-beta` | `main` |
+
+功能与修复在对应开发分支提交。验证后合入对应公测分支，在公测分支封版。公测通过后，把已验收的提交合入 `main`，在 `main` 封正式版。线上急修走同一条路径。
 
 ---
 
-## 🚀 3. 标准 Git Flow Release 发版 Checklist
+## 🚀 3. 发版步骤
 
-当在 `develop` 分支上完成了一阶段开发并准备发布新版本（如 `v8.2.0`）时：
+1. 确认本次发布范围和已经验收的来源提交。公测来源是对应开发分支，正式版来源是对应公测分支。
+2. 切到目标分支并合入该提交。只更新本次发布涉及的脚本 `@version` 与 `CHANGELOG.md`。合并版发布时将 `DEV_BUILD` 置为 `null`。
+3. 在目标分支复测，用双语信息提交封版改动，为封版提交打对应版本标签。正式版如需归档，在发布前从 `main` 保存快照。
+4. 发布目标分支、对应标签和本次发行资产。发版分支上的版本号与封版改动留在对应发布渠道，DEV 版本和调试配置留在开发分支。
 
-```bash
-# 1. 从 develop 拉出 release 预发布封版分支
-git checkout develop
-git checkout -b release/v8.2.0
-
-# 2. 在 release 分支上修改 Header 中的 @version 并更新 CHANGELOG.md
-# (编辑版本号 8.1.0 -> 8.2.0，更新 CHANGELOG.md)
-git commit -am "chore(release): bump version to 8.2.0"
-
-# 3. 验证无误后合并入 main 生产分支并打标准 Git Tag
-git checkout main
-git merge release/v8.2.0
-git tag -a v8.2.0 -m "release: v8.2.0"
-
-# 4. 同步合并回 develop，清理 release 分支
-git checkout develop
-git merge release/v8.2.0
-git branch -d release/v8.2.0
-
-# 5. 推送到 GitHub 远程仓库
-git push origin main develop --tags
-```
+具体合并示例见 [Git 分支与版本流转规范](GIT_FLOW_SPECIFICATION.md)。
