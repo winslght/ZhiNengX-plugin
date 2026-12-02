@@ -9,7 +9,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const baseline = file => execFileSync('git', ['show', 'ab81e2b:' + file], { cwd: root, encoding: 'utf8' });
 const beauty = baseline('zhinengx-beautifier/zhinengx_beautifier.user.js');
 const exporter = baseline('zhinengx-exporter/zhinengx_exporter.user.js');
-const unified = read('zhinengx-unified/zhinengx_unified.user.js');
+const unified = read('zhinengx-unified/ZhiNengX.user.js');
 const fixtureText = name => read('zhinengx-unified/fixtures/' + name);
 const profile = JSON.parse(fixtureText('profile.json'));
 const fixture = read('dev_resources/copy-solution-test.html');

@@ -1,12 +1,12 @@
 # 知能行考研数学助手 · 脚本说明
 
-入口为 `zhinengx_unified.user.js`，包含训练与做题辅助、题目复盘、备考倒计时和学习分析。开发记录为 `10.0.0-dev.4.9`（底栏显示源码版本）。
+入口为 `ZhiNengX.user.js`，包含训练与做题辅助、题目复盘、备考倒计时和学习分析。开发记录为 `10.0.0-dev.4.9`（底栏显示源码版本）。
 
 在 `develop` 开发、在 `beta` 公测、在 `main` 发正式版。[快照工具](../dev_resources/snapshots/README.md)独立用于开发与验证。
 
 ## 安装、启用和回退
 
-1. 在此目录运行 `node serve.cjs`，再用 Tampermonkey 打开 [本机安装入口](http://127.0.0.1:18767/zhinengx_unified.user.js)。服务仅监听本机，可用 Ctrl+C 关闭。
+1. 在此目录运行 `node serve.cjs`，再用 Tampermonkey 打开 [本机安装入口](http://127.0.0.1:18767/ZhiNengX.user.js)。服务仅监听本机，可用 Ctrl+C 关闭。
 2. 从旧脚本升级时，启用当前脚本后停用旧的美化、导出和调试条目，再刷新知能行。在原浏览器和站点继续使用已有美化设置和卡片位置。
    本地源码沿用旧美化的安装标识，安装预览可能提示替换旧脚本或降级。可用独立的浏览器配置验证。
 3. 可直接点击「导出报告」。若提示某科资料尚未获取，从数据大屏切到该科并刷新。
@@ -14,7 +14,7 @@
 
 ## 本地调试与回归
 
-修改单文件后，重新打开本机安装入口，确认安装并刷新模块页。需要保存即刷新时，可在油猴另建 DEV 存根，沿用交付文件的两个 `@match`、`@run-at document-start` 和 `@grant none`，用 `@require file:///.../zhinengx-unified/zhinengx_unified.user.js` 指向本地绝对路径。开启扩展的「允许访问文件网址」，仅启用该存根进行调试。调试存根的 `@name` 以 `[DEV]` 开头，开发版底栏会显示源码版本和保存时间。首屏时序验收使用直接安装。
+修改单文件后，重新打开本机安装入口，确认安装并刷新模块页。需要保存即刷新时，可在油猴另建 DEV 存根，沿用交付文件的两个 `@match`、`@run-at document-start` 和 `@grant none`，用 `@require file:///.../zhinengx-unified/ZhiNengX.user.js` 指向本地绝对路径。开启扩展的「允许访问文件网址」，仅启用该存根进行调试。调试存根的 `@name` 以 `[DEV]` 开头，开发版底栏会显示源码版本和保存时间。首屏时序验收使用直接安装。
 
 `startExporter()` 在 HTTPS 页面启动时注册 fetch 和 XHR 监听。`onDomReady()` 安排两个模块各自的界面初始化。`mountBeautifier()` 保留美化功能自身的事件与设置。`copyText()` 统一提供原生剪贴板、隐藏文本框兼容复制、手动复制弹窗。
 
