@@ -15,7 +15,7 @@
 | Git 分支模型、版本号与渠道隔离 | [`GIT_FLOW_SPECIFICATION.md`](./GIT_FLOW_SPECIFICATION.md) | `AGENTS.md` §2、`.agents/skills/zhinengx-git-flow` 均为执行摘要，冲突时以此文档为准 |
 | 缺陷矩阵与需求优先级 (P0~P3) | [`ROADMAP_AND_ISSUES.md`](./ROADMAP_AND_ISSUES.md) | `CHANGELOG.md` 只记录**已发布**变更，不承担待办追踪 |
 | 本地调试与发版操作步骤 | [`DEVELOPMENT_WORKFLOW.md`](./DEVELOPMENT_WORKFLOW.md) | — |
-| 任务分支隔离与 BUG 止损回退 | [`GIT_DEVELOPMENT_SOP.md`](./GIT_DEVELOPMENT_SOP.md) | — |
+| 日常开发与回退 | [`GIT_DEVELOPMENT_SOP.md`](./GIT_DEVELOPMENT_SOP.md) | — |
 | AI Agent 执行准则与项目红线 | [`../AGENTS.md`](../AGENTS.md) | 项目最高执行准则 |
 
 > 修改任何规范时：先改权威文档，再同步摘要，禁止反向操作。
@@ -27,9 +27,9 @@
 | 文档 | 类别 | 用途 | 更新时机 |
 | :--- | :--- | :--- | :--- |
 | [`DEVELOPMENT_WORKFLOW.md`](./DEVELOPMENT_WORKFLOW.md) | 操作 SOP | Tampermonkey `file://` 直加载实现 0 Push 秒级调试，以及规范化发版流程 | 调试机制或发版流程变更时 |
-| [`GIT_DEVELOPMENT_SOP.md`](./GIT_DEVELOPMENT_SOP.md) | 操作 SOP | 任务分支隔离 (`feat/` `fix/`) 与修改产生衍生 BUG 时的止损回退判定 | 回退策略变更时 |
+| [`GIT_DEVELOPMENT_SOP.md`](./GIT_DEVELOPMENT_SOP.md) | 操作 SOP | 日常开发的分支选择与回归处理 | 回退策略变更时 |
 | [`CONTRIBUTING.md`](./CONTRIBUTING.md) | 贡献指南 | 提交问题、准备复现、验证改动与提交 PR | 贡献流程调整时 |
-| [`GIT_FLOW_SPECIFICATION.md`](./GIT_FLOW_SPECIFICATION.md) | 架构规范 | 六维分支模型、渠道隔离与版本号流转的**最高规范** | 分支模型变更时（需评审） |
+| [`GIT_FLOW_SPECIFICATION.md`](./GIT_FLOW_SPECIFICATION.md) | 架构规范 | 开发、公测、发布分支与版本流转 | 分支模型变更时（需评审） |
 | [`FEAT_COPY_PROBLEM_MARKDOWN.md`](./FEAT_COPY_PROBLEM_MARKDOWN.md) | 需求设计 | 「一键复制原排版题目 (Markdown + LaTeX)」的需求边界、DOM 靶向提取与交互设计 | 需求评审或实现方案调整时 |
 | [`ROADMAP_AND_ISSUES.md`](./ROADMAP_AND_ISSUES.md) | 追踪矩阵 | 已发现 BUG 动态矩阵 + 需求规划池与回归排查顺序 | 每次发现 BUG / 完成需求时 |
 | [`RELEASE_TEMPLATE.md`](./RELEASE_TEMPLATE.md) | 发布模板 | GitHub Release / GreasyFork 更新卡片的填空模版 | 发布流程变更时 |

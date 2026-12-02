@@ -11,7 +11,7 @@
 
 ## 开发与验证
 
-1. Fork 并克隆仓库，从最新 `develop` 创建 `feat/*` 或 `fix/*`。分支、版本和回退规则见 [Git 流程规范](GIT_FLOW_SPECIFICATION.md)与[任务分支 SOP](GIT_DEVELOPMENT_SOP.md)。
+1. Fork 并克隆仓库，在 `develop` 直接开发合并版。分支、版本和回退规则见 [Git 流程规范](GIT_FLOW_SPECIFICATION.md)与[开发与回退 SOP](GIT_DEVELOPMENT_SOP.md)。
 2. 用[本地调试 SOP](DEVELOPMENT_WORKFLOW.md)配置脚本管理器，刷新知能行页面验证。开发分支上的安装版本 `@version` 由发布流程统一管理。修改美化助手供本地试用时，按[项目协作规范](../AGENTS.md)同步 DEV 版本和源码时间。
 3. 根据改动选择验证。脚本先过 `node --check`。复制能力跑[浏览器回归夹具](../dev_resources/README.md)，检查公式、图片、空内容和剪贴板降级。视觉改动检查亮暗模式及切题后的状态。快照采集器可运行 `node dev_resources/snapshots/selfcheck.js`。
 4. 保持改动集中，提交前核对差异。请勿提交含个人路径的调试存根、账号数据、未脱敏的快照或浏览器会话内容。

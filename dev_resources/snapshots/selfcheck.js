@@ -100,7 +100,9 @@ try {
     const factory = new Function(
         'VERSION', 'TOOL_CSS', 'TOOLBAR', 'VIEW_SWITCH_JS', 'BUNDLE_CSS', 'BUNDLE_BAR', 'BUNDLE_JS',
         extractFunction('hash32') + '\n'
+        + extractFunction('esc') + '\n'
         + extractFunction('commentSafe') + '\n'
+        + extractFunction('renderAttrs') + '\n'
         + extractFunction('renderSingleShot') + '\n'
         + extractFunction('renderBundle') + '\n'
         + 'return { renderSingleShot, renderBundle };'
@@ -137,9 +139,13 @@ function makeShot(tag, headHtml) {
 }
 
 if (renderSingleShot) {
-    const single = renderSingleShot(makeShot('one', '<base href="https://app.bestzixue.com/">'));
+    const shot = makeShot('one', '<base href="https://app.bestzixue.com/">');
+    shot.bodyAttrs = [{ name: 'data-theme', value: 'A & "B"' }];
+    const single = renderSingleShot(shot);
     check('单张：DOCTYPE', single.startsWith('<!DOCTYPE html>'));
     check('单张：html 属性', single.includes('<html class="znx-doing-questions" lang="zh-CN">'));
+    check('单张：body 属性转义', single.includes('<body data-theme="A &amp; &quot;B&quot;">'));
+    check('单张：旧记录缺省 body 属性', renderSingleShot(makeShot('old', '')).includes('<body>'));
     check('单张：双视图模板', single.includes('id="znx-snapshot-full"') && single.includes('id="znx-snapshot-raw"'));
     check('单张：工具栏', single.includes('id="znx-snapshot-toolbar"'));
     const reportMatch = /<script type="application\/json" id="znx-snapshot-report">([\s\S]*?)<\/script>/.exec(single);
@@ -151,15 +157,18 @@ if (renderSingleShot) {
 }
 
 if (renderBundle) {
-    const bundle = renderBundle([
+    const shots = [
         makeShot('a', '<base href="https://app.bestzixue.com/"><style>.x{color:red}</style>'),
         makeShot('b', '<base href="https://app.bestzixue.com/"><style>.x{color:red}</style>'),
         makeShot('c', '<base href="https://app.bestzixue.com/"><style>.y{color:blue}</style>')
-    ]);
+    ];
+    shots[0].bodyAttrs = [{ name: 'class', value: 'theme' }];
+    const bundle = renderBundle(shots);
     const metaMatch = /<script type="application\/json" id="znx-bundle-meta">([\s\S]*?)<\/script>/.exec(bundle);
     let meta = null;
     try { meta = JSON.parse(metaMatch[1]); } catch (err) { meta = null; }
     check('合集：meta JSON 可解析', Array.isArray(meta) && meta.length === 3);
+    check('合集：新旧记录可混合导出', !!meta && meta[0].bodyAttrs[0].value === 'theme' && !meta[1].bodyAttrs);
     check('合集：head 去重', (bundle.match(/id="znx-bundle-head-/g) || []).length === 2);
     check('合集：每张两棵 DOM 模板', (bundle.match(/id="znx-bundle-(full|raw)-/g) || []).length === 6);
     check('合集：工具栏', bundle.includes('id="znx-bundle-bar"'));
@@ -189,13 +198,13 @@ check('文件夹选择及权限恢复', /showDirectoryPicker/.test(src) && /requ
 check('拍摄和合集写入所选目录', /saveFile\('znx_' \+ record\.id/.test(src) && /await saveFile\(name, html\)/.test(src));
 check('写入失败保留本地记录', /已存浏览器，文件保存失败/.test(src));
 check('IndexedDB 存储', /indexedDB\.open\(DB_NAME/.test(src));
-check('拍摄时剔除自身 UI', /id\^="' \+ UI_PREFIX/.test(src));
+check('拍摄时剔除自身 UI', /doc\.querySelectorAll\(OWN_UI\)/.test(src));
 check('内嵌脚本剥离但保留公式源码', /script:not\(\[type\^="math\/tex"\]\)/.test(src));
 check('公式真值表（MathJax）', /getAllJax/.test(src));
 check('公式真值表（KaTeX）', /application\/x-tex/.test(src));
 check('HTML 注释消毒', /function commentSafe/.test(src));
 check('签名只取站点 #root（不把徽标算进去）', /document\.getElementById\('root'\)/.test(src));
-check('可交互清单排除自身 UI', /closest\(ownUI\)/.test(src));
+check('插件识别和可交互清单排除自身 UI', (src.match(/!el\.closest\(OWN_UI\)/g) || []).length === 4);
 
 console.log(failed
     ? '\n❌ 自检未通过：' + failed + ' 项'

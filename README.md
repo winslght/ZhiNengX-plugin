@@ -3,7 +3,7 @@
 ![License: MIT](https://img.shields.io/badge/License-MIT-orange?style=flat-square)
 ![Userscripts: Tampermonkey and Violentmonkey](https://img.shields.io/badge/Userscripts-Tampermonkey%20%7C%20Violentmonkey-blue?style=flat-square)
 
-> 为[知能行考研数学](https://www.bestzixue.com)提供两个可独立安装的油猴脚本。**美化助手**负责刷题界面、快捷操作与题目复盘，**诊断报告导出器**把学习记录整理成 Markdown 报告和可交互图表。
+> 为[知能行考研数学](https://www.bestzixue.com)提供一个合并版油猴脚本，涵盖刷题界面、快捷操作、题目复盘、Markdown 报告和数据图表。
 
 [🖼️ 效果图](#效果图) · [📦 安装](#安装) · [用户使用指南](#用户使用指南) · [项目架构](#项目架构) · [开发速览](#开发速览) · [🤝 开源与贡献](#开源与贡献)
 
@@ -11,22 +11,17 @@
 
 | 浅色模式 | 深色模式（Dark Reader） |
 | --- | --- |
-| [![浅色训练页：突破口毛玻璃卡片、Live2D 看板娘和考研倒计时](./ScreenShot_2026-11-18_180413_152.png)](./ScreenShot_2026-11-18_180413_152.png) | [![深色训练页：相同布局切换为深色毛玻璃，壁纸柔化](./ScreenShot_2026-11-18_181116_028.png)](./ScreenShot_2026-11-18_181116_028.png) |
+| [![浅色训练页：突破口毛玻璃卡片、Live2D 看板娘和考研倒计时](./dev_resources/screenshots/ScreenShot_2026-11-18_180413_152.png)](./dev_resources/screenshots/ScreenShot_2026-11-18_180413_152.png) | [![深色训练页：相同布局切换为深色毛玻璃，壁纸柔化](./dev_resources/screenshots/ScreenShot_2026-11-18_181116_028.png)](./dev_resources/screenshots/ScreenShot_2026-11-18_181116_028.png) |
 
 同一「突破口」训练页实拍，点击可看大图。美化助手提供毛玻璃卡片、壁纸、左侧看板娘和右侧倒计时，导出器在顶部提供「导出报告」和「数据图表」。
 
 ## 安装
 
 1. 在浏览器中安装 [Tampermonkey](https://www.tampermonkey.net/) 或 Violentmonkey。
-2. 从下表打开所需脚本，在脚本管理器里确认安装。
-3. 登录并刷新[知能行学习页](https://app.bestzixue.com/)。顶部出现「美化面板」说明美化助手已加载，出现「导出报告」「数据图表」说明导出器已加载。
+2. 选择 [安装合并正式版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/main/zhinengx-unified/zhinengx_unified.user.js) 或 [安装合并公测版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/beta/zhinengx-unified/zhinengx_unified.user.js)。启用后停用独立美化、独立导出及相关 DEV 存根。
+3. 登录并刷新[知能行学习页](https://app.bestzixue.com/)。顶部应出现「美化面板」「导出报告」和「数据图表」。
 
-| 插件 | 稳定版（`main`） | 公测版（`beta`） |
-| --- | --- | --- |
-| **美化助手** | [安装稳定版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/main/zhinengx-beautifier/zhinengx_beautifier.user.js) | [安装公测版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/beta/zhinengx-beautifier/zhinengx_beautifier.user.js) |
-| **诊断报告导出器** | [安装稳定版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/main/zhinengx-exporter/zhinengx_exporter.user.js) | [安装公测版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/beta/zhinengx-exporter/zhinengx_exporter.user.js) |
-
-日常使用建议选稳定版，想提前体验新功能可选公测版。两个插件可以同时启用，同一插件只启用一个渠道。切换渠道后刷新页面即可。
+需要回退时，先停用合并版，再启用 [独立美化](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/main/zhinengx-beautifier/zhinengx_beautifier.user.js)和[独立导出](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/main/zhinengx-exporter/zhinengx_exporter.user.js)。
 
 ## 用户使用指南
 
@@ -68,16 +63,16 @@
 
 ## 开发速览
 
-1. 克隆仓库，从 `develop` 创建 `feat/*` 或 `fix/*` 任务分支。两份 `.user.js` 是各自的开发入口。
+1. 克隆仓库，切到 `develop` 直接开发。合并版开发入口为 `zhinengx-unified/zhinengx_unified.user.js`。
 2. 按[本地调试 SOP](docs/DEVELOPMENT_WORKFLOW.md)配置 Tampermonkey 调试存根，让 `@require file://` 指向本机的源码。测试时只启用当前要验证的同类脚本，保存后刷新页面即可，无需推送。
 3. 用 Node.js 对改动脚本运行 `node --check`。若修改题目复制，运行 `node dev_resources/copy-solution-server.cjs`，打开 [localhost 回归页](http://localhost:8765/) 并点击「运行回归」。视觉问题可用快照保留原版与插件效果，再到真实页面检查浅色、深色与切题后的状态。
 4. 提交或开 PR 前，按[贡献指南](docs/CONTRIBUTING.md)记录复现步骤、改动效果和验证结果。
 
-详细流程见[本地开发与发版 SOP](docs/DEVELOPMENT_WORKFLOW.md)、[任务分支与回退 SOP](docs/GIT_DEVELOPMENT_SOP.md)和[分支及版本规范](docs/GIT_FLOW_SPECIFICATION.md)。从架构入手可先读[复制功能设计](docs/FEAT_COPY_PROBLEM_MARKDOWN.md)，再按[项目文档索引](docs/README.md)选择所需资料。
+详细流程见[本地开发与发版 SOP](docs/DEVELOPMENT_WORKFLOW.md)、[开发与回退 SOP](docs/GIT_DEVELOPMENT_SOP.md)和[分支及版本规范](docs/GIT_FLOW_SPECIFICATION.md)。从架构入手可先读[复制功能设计](docs/FEAT_COPY_PROBLEM_MARKDOWN.md)，再按[项目文档索引](docs/README.md)选择所需资料。
 
 ## 发行与更新日志
 
-正式版从 `main` 发布，每次发行附上**两个插件的脚本**与更新日志。公测版从 `beta` 发布，`develop` 用于集成与本地测试。各插件的实际版本以脚本头部 `@version` 为准。
+合并版按 `develop` → `beta` → `main` 流转。公测和正式版在目标分支封版，发布时附上合并版脚本和更新日志。
 
 [最新正式版](https://github.com/winslght/ZhiNengX-plugin/releases/latest) · [全部发行版](https://github.com/winslght/ZhiNengX-plugin/releases) · [更新日志](CHANGELOG.md) · [已知问题与路线图](docs/ROADMAP_AND_ISSUES.md)
 
