@@ -47,27 +47,26 @@ All git commits MUST strictly follow the **Bilingual Commit Format**:
 ## 🌿 2. Git Branching & Protection Redlines (分支模型与防护红线)
 
 1. **`main` Branch**: Stable publishing branch. Merge the tested commit from the corresponding Beta branch and prepare the stable release on `main`. Develop features and fixes on the development branches.
-2. **Standalone**: Develop and fix on `develop`, merge to `beta` for public testing, then promote the approved Beta commit to `main` for a stable release.
-3. **Unified**: Develop and fix on `master`, merge to `master-beta` for public testing, then promote the approved Unified Beta commit to `main` when releasing Unified as stable.
-4. **Urgent Fixes**: Fix on the corresponding development branch and validate and promote through the same branches. Open a temporary branch only when work needs isolation.
+2. **Unified**: Develop and fix on `develop`, merge to `beta` for public testing, and promote the approved Beta commit to `main` for a stable release. Standalone scripts are retained for rollback.
+3. **Urgent Fixes**: Fix on the corresponding development branch and validate and promote through the same branches. Open a temporary branch only when work needs isolation.
 
 ---
 
 ## 📌 3. Version Bumping Rules (版本号规则)
 
 - 撰写开发或发布更新日志时，按「修复」「优化」「新增」「已知问题」分类。逐条写明涉及的页面或功能、触发条件（如适用）和用户可见的变化。没有改动的分类可省略。「已知问题」每次都要交代，有则写明表现和影响范围，没有则写「暂无已知问题」，未验证的场景另行注明。
-- 本地 `develop` 每次修改美化脚本后，递增其 DEV 碎版本号，并在最后一次保存时同步更新 `DEV_SOURCE_MODIFIED_AT`，使底栏显示的版本和修改时间与实际源码一致。合并版在 `master` 递增 `DEV_BUILD.version`，同步 `DEV_BUILD.modifiedAt`。合并版在 `master` 直接开发，提交并验证后再合到 `master-beta`。公测封版时将 `DEV_BUILD` 置为 `null`，公测版本以脚本头的 `@version` 为准。
+- 合并版在 `develop` 开发和验证。每次开发保存递增 `DEV_BUILD.version` 并同步 `DEV_BUILD.modifiedAt`。合入 `beta` 或 `main` 封版时将 `DEV_BUILD` 置为 `null`，发布版本以脚本头的 `@version` 为准。
 - 合并版从 `10.0.0` 开始独立编号，首轮使用 `10.0.0-dev.1.1`、`10.0.0-beta.1`、`10.0.0`。快照脚本沿用自身版本线。
 - 合并版的 `X.Y.Z-dev.N.M` 中，`N` 取即将发布的 Beta 序号，`M` 从 1 开始逐次递增。例如 `10.0.0-beta.2` 发布后，下一轮使用 `10.0.0-dev.3.1`、`10.0.0-dev.3.2`，验收后封版为 `10.0.0-beta.3`。公测和开发轮次的基础版本应高于当前正式版。
 - 每次递增 DEV 版本号，把版本号、脚本改动及相关验证合成一次符合第 1 节的双语 commit。该提交就是本轮迭代的保存节点。
 - 提交后创建本地附注标签 `v<完整 DEV 版本号>`，例如 `v10.0.0-dev.1.2`。核对标签指向包含该版本号的提交，并在交付时给出提交号和标签名。DEV 提交与标签默认留在本地，按用户要求推送。
 - 开发迭代仅更新本地 DEV 标识。
-- Update the scripts’ `@version` and `CHANGELOG.md` when preparing a release on the target branch (`beta`, `master-beta`, or `main`). Keep release-only metadata out of the development branch.
+- Update the scripts’ `@version` and `CHANGELOG.md` when preparing a release on the target branch (`beta` or `main`). Keep release-only metadata out of the development branch.
 - 公测和本地开发使用高于当前正式版的基础版本号。正式版为 8.4.0 时，下一轮使用 8.4.1-beta.1 和 8.4.1-dev.1.1。独立本地存根同步使用 DEV 版本。
 - Version string format:
   - Production (`main`): `X.Y.Z`
   - Public Beta (`beta`): `X.Y.Z-beta.N`
-  - Local development (`develop` and `master`): `X.Y.Z-dev.N.M`
+  - Local development (`develop`): `X.Y.Z-dev.N.M`
 
 ---
 
