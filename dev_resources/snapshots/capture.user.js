@@ -32,7 +32,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.1.0';
+    const VERSION = '2.1.1-dev.1.1';
     const NS = '__ZNX_SNAPSHOT__';
     if (window[NS]) {
         try { window[NS].toast('快照收集器已在运行'); } catch (err) { /* noop */ }
@@ -48,6 +48,8 @@
     const MAX_SHOTS = 80;
 
     const UI_PREFIX = 'znx-snapshot-';
+    const OWN_UI = '[id^="' + UI_PREFIX + '"], [data-znx-snapshot-tool]';
+    const CHECKABLE = 'input[type="checkbox"], input[type="radio"]';
     const PLUGIN_NODE_IDS = new Set([
         'waifu', 'waifu-toggle', 'waifu-tool',
         'live2d-widget-script', 'live2d-fa-css', 'confetti-script',
@@ -99,14 +101,21 @@
     }
 
     function rebaseCssUrls(css, cssUrl) {
-        return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, quote, raw) => {
+        function resolve(raw) {
             const value = String(raw).trim();
-            if (!value || ABSOLUTE_URL_RE.test(value)) return full;
+            if (!value || ABSOLUTE_URL_RE.test(value)) return null;
             try {
-                return 'url("' + new URL(value, cssUrl).href + '")';
+                return new URL(value, cssUrl).href;
             } catch (err) {
-                return full;
+                return null;
             }
+        }
+        return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, quote, raw) => {
+            const url = resolve(raw);
+            return url ? 'url("' + url + '")' : full;
+        }).replace(/(@import\s+)(['"])([^'"]+)\2/gi, (full, prefix, quote, raw) => {
+            const url = resolve(raw);
+            return url ? prefix + quote + url + quote : full;
         });
     }
 
@@ -257,6 +266,25 @@
      * 4. 构建一张快照
      * ============================================================ */
 
+    function readCssRules(sheet) {
+        if (!sheet) return null;
+        try {
+            return Array.from(sheet.cssRules, (rule) => rule.cssText).join('\n');
+        } catch (err) {
+            return null;
+        }
+    }
+
+    function setStyleText(style, css) {
+        style.textContent = css.replace(/<\/style/gi, '\\3c /style');
+    }
+
+    function elementAttrs(el) {
+        return Array.from(el.attributes)
+            .filter((attr) => !/^on/i.test(attr.name))
+            .map(({ name, value }) => ({ name, value }));
+    }
+
     async function buildShot() {
         const now = new Date();
         const htmlEl = document.documentElement;
@@ -264,13 +292,14 @@
         // ---- 4.1 插件活跃证据 ----
         const evidence = [];
         if (document.getElementById('znx-glass-style')) evidence.push('#znx-glass-style');
-        const znxNodes = document.querySelectorAll('[id^="znx-"], [id^="znx_"]');
+        const znxNodes = Array.from(document.querySelectorAll('[id^="znx-"], [id^="znx_"]'))
+            .filter((el) => !el.closest(OWN_UI));
         if (znxNodes.length) evidence.push(znxNodes.length + ' 个 znx-* 节点');
-        const znxMarks = document.querySelectorAll(
+        const znxMarks = Array.from(document.querySelectorAll(
             '[data-znx-checked],[data-znx-result],[data-znx-render-key],' +
             '[data-znx-training-progress-root],[data-znx-training-progress-fill],' +
             '[data-znx-training-transition-card],[data-znx-copy-solution]'
-        );
+        )).filter((el) => !el.closest(OWN_UI));
         if (znxMarks.length) evidence.push(znxMarks.length + ' 处 data-znx-* 标记');
         if (htmlEl.classList.contains('znx-doing-questions')) evidence.push('html.znx-doing-questions');
         const dynamicGlass = document.querySelectorAll('style.znx-dynamic-glass');
@@ -314,9 +343,26 @@
 
         // ---- 4.4 克隆并剥离站点脚本 ----
         const doc = htmlEl.cloneNode(true);
+        const pageBase = document.baseURI;
+        const styleSelector = 'style, link[rel~="stylesheet"][href]';
+        const clonedStyles = doc.querySelectorAll(styleSelector);
+        const linkedCss = new Map();
+        document.querySelectorAll(styleSelector).forEach((source, i) => {
+            const clone = clonedStyles[i];
+            const sheet = source.sheet;
+            if (source.disabled || (sheet && sheet.disabled)) clone.media = 'not all';
+            const css = readCssRules(sheet);
+            if (css === null) return;
+            if (source.tagName === 'STYLE') setStyleText(clone, css);
+            else linkedCss.set(clone, { css, url: sheet.href });
+        });
+        const clonedInputs = doc.querySelectorAll(CHECKABLE);
+        document.querySelectorAll(CHECKABLE).forEach((source, i) => {
+            clonedInputs[i].toggleAttribute('checked', source.checked);
+        });
 
         // 先剔除收集器与快照工具自身的 UI
-        doc.querySelectorAll('[id^="' + UI_PREFIX + '"], [data-znx-snapshot-tool]').forEach((el) => el.remove());
+        doc.querySelectorAll(OWN_UI).forEach((el) => el.remove());
 
         const stats = { removedScripts: 0, removedOthers: 0, inlinedCss: 0, remoteCss: 0, failedCss: 0 };
         const scripts = doc.querySelectorAll('script:not([type^="math/tex"]):not([type="application/json"])');
@@ -337,7 +383,7 @@
         if (headEl) {
             doc.querySelectorAll('base').forEach((el) => el.remove());
             const base = document.createElement('base');
-            base.setAttribute('href', ORIGIN + '/');
+            base.setAttribute('href', pageBase);
             headEl.insertBefore(base, headEl.firstChild);
         }
 
@@ -346,15 +392,23 @@
         await Promise.all(links.map(async (link) => {
             let absUrl;
             try {
-                absUrl = new URL(link.getAttribute('href'), location.href).href;
+                absUrl = new URL(link.getAttribute('href'), pageBase).href;
             } catch (err) { stats.failedCss++; return; }
             if (new URL(absUrl).origin !== ORIGIN) { stats.remoteCss++; return; }
+            // An alternate stylesheet must remain alternate in the replay.
+            if (link.relList.contains('alternate')) { stats.remoteCss++; return; }
             try {
-                const res = await fetch(absUrl, { credentials: 'include' });
-                if (!res.ok) throw new Error('HTTP ' + res.status);
+                let snapshot = linkedCss.get(link);
+                if (!snapshot) {
+                    const res = await fetch(absUrl, { credentials: 'include' });
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    snapshot = { css: await res.text(), url: res.url };
+                }
                 const style = document.createElement('style');
                 style.setAttribute('data-znx-inlined-from', absUrl);
-                style.textContent = rebaseCssUrls(await res.text(), absUrl);
+                if (link.hasAttribute('media')) style.media = link.media;
+                if (link.hasAttribute('title')) style.title = link.title;
+                setStyleText(style, rebaseCssUrls(snapshot.css, snapshot.url || absUrl));
                 link.replaceWith(style);
                 stats.inlinedCss++;
             } catch (err) { stats.failedCss++; }
@@ -404,12 +458,11 @@
 
         const interactive = { dialogs: [], buttons: [], inputs: 0 };
         try {
-            const ownUI = '[id^="' + UI_PREFIX + '"]';
             interactive.dialogs = Array.from(document.querySelectorAll('[role="dialog"], .MuiDialog-root'))
-                .filter((el) => !el.closest(ownUI))
+                .filter((el) => !el.closest(OWN_UI))
                 .map((el) => (el.textContent || '').trim().slice(0, 80)).filter(Boolean).slice(0, 20);
             interactive.buttons = Array.from(document.querySelectorAll('button'))
-                .filter((el) => !el.closest(ownUI))
+                .filter((el) => !el.closest(OWN_UI))
                 .map((el) => (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 40))
                 .filter(Boolean).slice(0, 80);
             interactive.inputs = document.querySelectorAll('input, textarea, select').length;
@@ -453,7 +506,8 @@
             fullHtml,
             rawHtml,
             headHtml: headEl ? headEl.innerHTML : '',
-            htmlAttrs: Array.from(doc.attributes).map((a) => ({ name: a.name, value: a.value })),
+            htmlAttrs: elementAttrs(doc),
+            bodyAttrs: fullBodyEl ? elementAttrs(fullBodyEl) : [],
             stats,
             sizeKB: Math.round((fullHtml.length + headEl.innerHTML.length) / 1024)
         };
@@ -488,6 +542,7 @@
         '(function(){',
         '"use strict";',
         'var body=document.body;',
+        'var bodyAttrs=Array.from(body.attributes,function(a){return {name:a.name,value:a.value};});',
         'var bar=document.getElementById("znx-snapshot-toolbar");',
         'var fullTpl=document.getElementById("znx-snapshot-full");',
         'var rawTpl=document.getElementById("znx-snapshot-raw");',
@@ -501,6 +556,11 @@
         'function pluginStyles(){return document.querySelectorAll("style[data-znx-plugin-style]");}',
         'function render(){',
         'var tpl=mode==="raw"?rawTpl:fullTpl;',
+        'bodyAttrs.forEach(function(a){body.setAttribute(a.name,a.value);});',
+        'if(mode==="raw"){',
+        'bodyAttrs.forEach(function(a){if(/^data-znx-/.test(a.name)){body.removeAttribute(a.name);}});',
+        'Array.from(body.classList).forEach(function(c){if(/^znx-/.test(c)){body.classList.remove(c);}});',
+        '}',
         'body.replaceChildren(bar,tpl.content.cloneNode(true));',
         'var list=pluginStyles(),i;',
         'for(i=0;i<list.length;i++){try{list[i].disabled=(mode==="raw");}catch(e){}}',
@@ -527,11 +587,12 @@
             .replace(/>/g, '&gt;');
     }
 
+    function renderAttrs(attrs) {
+        return (attrs || []).map(({ name, value }) => ' ' + name + '="' + esc(value) + '"').join('');
+    }
+
     function renderSingleShot(shot) {
         const reportJson = JSON.stringify(shot.report, null, 2).replace(/</g, '\\u003c');
-        const htmlAttrs = shot.htmlAttrs
-            .map((a) => a.name + '="' + String(a.value).replace(/"/g, '&quot;') + '"')
-            .join(' ');
         const metaComment = [
             '<!-- ===== znx-snapshot =====',
             ' url: ' + commentSafe(shot.meta.url),
@@ -559,13 +620,13 @@
         return [
             '<!DOCTYPE html>',
             metaComment,
-            '<html ' + htmlAttrs + '>',
+            '<html' + renderAttrs(shot.htmlAttrs) + '>',
             '<head>',
             shot.headHtml,
             '<style data-znx-snapshot-tool="1">' + TOOL_CSS + '</style>',
             '<script type="application/json" id="znx-snapshot-report">' + reportJson + '</script>',
             '</head>',
-            '<body>',
+            '<body' + renderAttrs(shot.bodyAttrs) + '>',
             '<template id="znx-snapshot-full">' + shot.fullHtml + '</template>',
             '<template id="znx-snapshot-raw">' + shot.rawHtml + '</template>',
             TOOLBAR,
@@ -620,6 +681,7 @@
                 pluginActive: shot.report.plugin.active,
                 darkReader: shot.meta.darkReader,
                 htmlAttrs: shot.htmlAttrs,
+                bodyAttrs: shot.bodyAttrs,
                 htmlClass: shot.meta.htmlClass,
                 headId: headIndex.get(hash32(shot.headHtml)),
                 math: shot.report.math.summary,
@@ -689,11 +751,18 @@
         'o.textContent=(m.i+1)+". "+m.path+(m.pluginActive?"":" (无插件)");',
         'sel.appendChild(o);',
         '});',
-        'function setHtmlAttrs(attrs){',
-        'Array.prototype.slice.call(htmlEl.attributes).forEach(function(a){',
-        'if(a.name!=="lang"){htmlEl.removeAttribute(a.name);}',
+        'function setAttrs(el,attrs){',
+        'Array.from(el.attributes).forEach(function(a){el.removeAttribute(a.name);});',
+        '(attrs||[]).forEach(function(a){el.setAttribute(a.name,a.value);});',
+        '}',
+        'function setBodyAttrs(attrs){',
+        'var body=document.body;',
+        'setAttrs(body,attrs);',
+        'if(mode!=="raw"){return;}',
+        'Array.from(body.attributes).forEach(function(a){',
+        'if(/^data-znx-/.test(a.name)){body.removeAttribute(a.name);}',
         '});',
-        '(attrs||[]).forEach(function(a){htmlEl.setAttribute(a.name,a.value);});',
+        'Array.from(body.classList).forEach(function(c){if(/^znx-/.test(c)){body.classList.remove(c);}});',
         '}',
         'function apply(i){',
         'if(i<0){i=0;}if(i>=meta.length){i=meta.length-1;}',
@@ -706,7 +775,8 @@
         'Array.prototype.slice.call(frag.children).forEach(function(n){n.setAttribute("data-znx-head","1");});',
         'document.head.appendChild(frag);',
         '}',
-        'setHtmlAttrs(m.htmlAttrs||[]);',
+        'setAttrs(htmlEl,m.htmlAttrs);',
+        'setBodyAttrs(m.bodyAttrs);',
         'var tpl=tpls["znx-bundle-"+(mode==="raw"?"raw":"full")+"-"+i];',
         'if(tpl){document.body.replaceChildren(bar,tpl.content.cloneNode(true));}',
         'var list=document.querySelectorAll("style[data-znx-plugin-style]"),k;',
@@ -770,6 +840,7 @@
             tx.objectStore(DB_STORE).put(record);
             tx.oncomplete = () => resolve(true);
             tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error || new Error('快照写入事务已中止'));
         });
     }
 
@@ -901,7 +972,6 @@
             '<p>热键：<code>Ctrl+Shift+S</code> 拍当前 · <code>D</code> 保存单张 · <code>A</code> 自动拍 · <code>E</code> 导出合集 · <code>X</code> 清空</p>',
             '<div class="row">',
             '<button id="' + UI_PREFIX + 'shot">拍下当前状态</button>',
-            '<button id="' + UI_PREFIX + 'visual" title="选择当前知能行标签页，保存 HTML 和 PNG">拍照 + PNG</button>',
             '<button id="' + UI_PREFIX + 'auto" class="ghost">自动连拍：关</button>',
             '</div>',
             '<div class="row">',
@@ -962,18 +1032,34 @@
     let capturing = false;
 
     function signature() {
-        // 必须只看站点内容：收集器自己的徽标会显示「📸 N」，N 每拍一张就变，
-        // 若把它算进签名，会导致拍完立刻又被判为"新状态"，陷入无限连拍。
-        const root = document.getElementById('root');
-        const host = root || document.body;
-        let textLen = 0;
-        try { textLen = (host.innerText || '').length; } catch (err) { textLen = 0; }
-        let allCount = 0;
-        try {
-            allCount = (root ? root : document).getElementsByTagName('*').length;
-        } catch (err) { allCount = 0; }
-        const dialogs = document.querySelectorAll('[role="dialog"]').length;
-        return [location.pathname, document.title, allCount, textLen, dialogs].join('|');
+        const root = document.getElementById('root') || document.body;
+        const dialogSelector = '[role="dialog"], .MuiDialog-root';
+        const portals = Array.from(document.querySelectorAll(dialogSelector))
+            .filter((el) => !root.contains(el) && !el.parentElement.closest(dialogSelector));
+        const parts = [location.href, document.title];
+        for (const host of [root, ...portals]) {
+            const walker = document.createTreeWalker(host, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+                acceptNode(node) {
+                    if (node.nodeType === Node.ELEMENT_NODE
+                        && node.matches(OWN_UI + ', style, script, #znx-doing-countdown-btn')) {
+                        return NodeFilter.FILTER_REJECT;
+                    }
+                    return NodeFilter.FILTER_ACCEPT;
+                }
+            });
+            do {
+                const node = walker.currentNode;
+                if (node.nodeType === Node.TEXT_NODE) {
+                    parts.push(node.data);
+                } else {
+                    parts.push(node.tagName, node.getAttribute('class'), node.getAttribute('aria-selected'),
+                        node.getAttribute('aria-checked'), node.getAttribute('aria-expanded'),
+                        node.getAttribute('data-znx-checked'), node.getAttribute('data-znx-result'));
+                    if (node.matches(CHECKABLE)) parts.push(node.checked);
+                }
+            } while (walker.nextNode());
+        }
+        return hash32(JSON.stringify(parts));
     }
 
     async function capture(options) {
@@ -981,13 +1067,9 @@
         capturing = true;
         const opts = options || {};
         try {
-            const hide = [ui.badge, ui.panel, ui.toast];
-            hide.forEach((el) => { if (el) el.style.display = 'none'; });
+            const shotSignature = opts.signature || signature();
             const shot = await buildShot();
-            hide.forEach((el) => {
-                if (!el) return;
-                el.style.display = el === ui.panel ? 'none' : '';
-            });
+            if (ui.panel) ui.panel.style.display = 'none';
 
             const createdAt = Date.now();
             const record = {
@@ -999,8 +1081,9 @@
                 rawHtml: shot.rawHtml,
                 headHtml: shot.headHtml,
                 htmlAttrs: shot.htmlAttrs,
+                bodyAttrs: shot.bodyAttrs,
                 sizeKB: shot.sizeKB,
-                signature: signature()
+                signature: shotSignature
             };
             await dbPut(record);
             shotCache.push({ id: record.id, sizeKB: shot.sizeKB, meta: shot.meta });
@@ -1013,8 +1096,7 @@
                 toast('已存浏览器，文件保存失败：' + err.message);
             }
             if (shotCache.length >= MAX_SHOTS) {
-                autoOn = false;
-                setAutoButton();
+                if (autoOn) toggleAuto(false);
                 toast('已达 ' + MAX_SHOTS + ' 张上限，自动连拍已停止，请导出后清空');
             }
             return record;
@@ -1024,7 +1106,6 @@
             return null;
         } finally {
             capturing = false;
-            if (ui.badge) ui.badge.style.display = '';
         }
     }
 
@@ -1041,6 +1122,10 @@
     }
 
     function toggleAuto(force) {
+        if (force !== false && !autoOn && shotCache.length >= MAX_SHOTS) {
+            toast('已达 ' + MAX_SHOTS + ' 张上限，请导出后清空');
+            return;
+        }
         autoOn = typeof force === 'boolean' ? force : !autoOn;
         setAutoButton();
         if (autoOn) {
@@ -1068,8 +1153,12 @@
         stableTicks++;
         // 连续两轮（约 3 秒）内容没变，视为稳定
         if (stableTicks < 2 || sig === lastCapturedSig) return;
-        lastCapturedSig = sig;
-        capture({ source: 'auto' });
+        const timer = autoTimer;
+        capture({ source: 'auto', signature: sig }).then((record) => {
+            if (timer !== autoTimer) return;
+            if (record) lastCapturedSig = record.signature;
+            else stableTicks = 0;
+        });
     }
 
     /** 下载当前状态为单张自包含 HTML（等同 v1.1 的行为） */
@@ -1089,7 +1178,8 @@
         }
     }
 
-    async function exportBundle() {        try {
+    async function exportBundle() {
+        try {
             const records = await dbAll();
             if (!records.length) { toast('还没有快照，先拍一张'); return; }
             toast('正在打包 ' + records.length + ' 张…');
@@ -1099,7 +1189,8 @@
                 fullHtml: r.fullHtml,
                 rawHtml: r.rawHtml,
                 headHtml: r.headHtml,
-                htmlAttrs: r.htmlAttrs
+                htmlAttrs: r.htmlAttrs,
+                bodyAttrs: r.bodyAttrs
             }));
             const html = renderBundle(shots);
             const name = 'znx-bundle_' + timeStamp() + '_' + records.length + 'shots.html';

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         知能行考研数学-增强插件
 // @namespace    http://tampermonkey.net/
-// @version      10.0.0-beta.3
+// @version      10.0.0-beta.4
 // @description  知能行视觉美化、答题快捷键、题目与解析复制、诊断报告导出与数据图表
 // @author       winslght
 // @license      MIT
@@ -106,8 +106,10 @@
         const win = window;
 
         const CACHE_KEY = 'znx-exporter-session';
+        const REFRESH_KEY = 'znx-dashboard-subject-refresh';
         const PAGE_LOAD = performance.timeOrigin;
         let progressSnapshot = null;
+        const observedThisPage = new Set();
 
         // 跨科目导出顺序与网页「分类进度」的章节顺序一致
         const TOPIC_ORDER = [
@@ -159,6 +161,17 @@
             "prob": "概率论与数理统计",
             "probability": "概率论与数理统计"
         };
+
+        const LINEAR_START = TOPIC_ORDER.indexOf('det-compute');
+        const PROBABILITY_START = TOPIC_ORDER.indexOf('prob');
+        const SUBJECTS = [
+            { id: 'calculus', module: 'calc', nativeName: '高数', name: '高数', topics: TOPIC_ORDER.slice(0, LINEAR_START) },
+            { id: 'linear', module: 'la', nativeName: '线代', name: '线代', topics: TOPIC_ORDER.slice(LINEAR_START, PROBABILITY_START) },
+            { id: 'probability', module: 'prob', nativeName: '概统', name: '概率论', topics: TOPIC_ORDER.slice(PROBABILITY_START) }
+        ];
+        const RADAR_METRICS = [
+            ['CONCEPTS', '概念掌握'], ['SIMPLE_APPLICATION', '简单应用'], ['COMBO_SKILL', '综合技巧']
+        ];
 
         // 各科目考纲排除黑名单字典 (自动适应数一、数二、数三)
         const EXCLUDE_KEYS_BY_EXAM = {
@@ -228,6 +241,28 @@
                 }
             }
             return rows;
+        }
+
+        function getObservedSubjects(status) {
+            const levels = getLevelsData(status);
+            return SUBJECTS.filter(({ topics }) => topics.some(key =>
+                (Array.isArray(levels[key]) && levels[key].some(Number.isFinite)) ||
+                ['topic', 'topic_without_rusty', 'topic_to_final_progress'].some(field => Number.isFinite(status[field]?.[key])) ||
+                RADAR_METRICS.some(([field]) => Number.isFinite(status.topic_to_detailedProgress?.[key]?.[field]))
+            ));
+        }
+
+        function getRadarTopics(status, excludeKeys, receivedAt) {
+            const detailed = status.topic_to_detailedProgress || {};
+            return TOPIC_ORDER.filter(key => !excludeKeys.has(key) && key !== 'probability').map(key => {
+                const keys = key === 'prob' ? ['prob', 'probability'].sort((a, b) =>
+                    (receivedAt?.[b] || 0) - (receivedAt?.[a] || 0)) : [key];
+                const values = RADAR_METRICS.map(([metric]) => {
+                    const value = keys.map(source => detailed[source]?.[metric]).find(Number.isFinite);
+                    return value === undefined ? null : Number((value * 100).toFixed(1));
+                });
+                return { name: TOPIC_NAMES[key], values };
+            });
         }
 
         function formatCaptureTime(timestamp) {
@@ -321,6 +356,8 @@
         function captureProgress(response) {
             const profile = response?.profile;
             const account = profile?.email || profile?.username || progressSnapshot?.account;
+            if (account !== progressSnapshot?.account || (profile?.examType &&
+                profile.examType !== progressSnapshot?.data.profile?.examType)) observedThisPage.clear();
             const stored = progressSnapshot || (account && readSessionSnapshot());
             const previous = stored?.account === account &&
                 (!profile?.examType || profile.examType === stored?.data?.profile?.examType) ? stored : null;
@@ -329,6 +366,7 @@
             const topicMaps = Object.fromEntries(TOPIC_DETAIL_FIELDS.map(field => [field, status?.[field]]));
             if (!hasValue(levels) && !hasValue(topicMaps)) {
                 progressSnapshot = previous || null;
+                scheduleDashboardRender();
                 return progressSnapshot;
             }
 
@@ -371,12 +409,16 @@
             const unchanged = previous && buildPureMarkdownReport(previous.data) === buildPureMarkdownReport(data);
             const unchangedRefreshes = unchanged ?
                 (previous.unchangedRefreshes || 0) + (previous.pageLoad !== PAGE_LOAD ? 1 : 0) : 0;
+            const observed = getObservedSubjects(status);
+            observed.forEach(subject => observedThisPage.add(subject.id));
             progressSnapshot = {
                 account, data, capturedAt, pageLoad: PAGE_LOAD, unchangedRefreshes,
                 receivedAt: mergeAvailable(previous?.receivedAt, receivedAt),
+                subjectAt: { ...previous?.subjectAt, ...Object.fromEntries(observed.map(subject => [subject.id, capturedAt])) },
                 lastCopy: previous?.lastCopy
             };
             saveSessionSnapshot();
+            scheduleDashboardRender();
             return progressSnapshot;
         }
 
@@ -384,17 +426,10 @@
             const { status, profile } = snapshot.data;
             const levels = getLevelsData(status);
             const excludeKeys = getExcludeKeys(profile?.examType);
-            const linearStart = TOPIC_ORDER.indexOf('det-compute');
-            const probabilityStart = TOPIC_ORDER.indexOf('prob');
-            const sections = [
-                ['高数', TOPIC_ORDER.slice(0, linearStart)],
-                ['线代', TOPIC_ORDER.slice(linearStart, probabilityStart)],
-                ['概率论', TOPIC_ORDER.slice(probabilityStart)]
-            ];
             const hasCoreDetail = key => ['topic', 'topic_without_rusty', 'topic_to_final_progress'].some(field =>
                 Number.isFinite(status[field]?.[key]));
 
-            return sections.flatMap(([name, topics]) => {
+            return SUBJECTS.flatMap(({ name, topics }) => {
                 const keys = topics.filter(key => !excludeKeys.has(key));
                 const reportedKeys = keys.filter(key =>
                     (Array.isArray(levels[key]) && levels[key].some(rate => rate > 0)) || hasCoreDetail(key));
@@ -567,7 +602,7 @@
         // ==========================================
         // 主动接口请求机制
         // ==========================================
-        async function fetchFullJsonActively() {
+        async function fetchFullJsonActively(accept, signal) {
             const candidateUrls = [
                 '/getUserProfileDiagramLast',
                 '/getUserProfile',
@@ -579,12 +614,14 @@
             ];
 
             for (const url of candidateUrls) {
+                if (signal?.aborted) break;
+                if (accept && new URL(url, location.href).origin !== location.origin) continue;
                 try {
-                    const res = await originalFetch.call(win, url, { credentials: 'include' });
+                    const res = await originalFetch.call(win, url, { credentials: 'include', signal });
                     if (res.ok) {
                         const data = await res.json();
                         const snapshot = captureProgress(data);
-                        if (snapshot) return snapshot;
+                        if (snapshot && (!accept || accept(snapshot, data))) return snapshot;
                     }
                 } catch (e) {}
             }
@@ -779,6 +816,168 @@
             return echartsLoad;
         }
 
+        let refreshingSubject = null;
+        let dashboardRefreshMessage = '';
+        let dashboardRenderPending = false;
+
+        function scheduleDashboardRender() {
+            const isOpen = () => document.getElementById('znx-dashboard-modal')?.style.display === 'block';
+            if (dashboardRenderPending || refreshingSubject || !isOpen()) return;
+            dashboardRenderPending = true;
+            requestAnimationFrame(() => {
+                dashboardRenderPending = false;
+                if (!refreshingSubject && isOpen()) renderCharts();
+            });
+        }
+
+        function getCurrentSubject() {
+            const titles = Array.from(document.querySelectorAll('.MuiAppBar-root button'), button => button.textContent.trim());
+            const fromTitle = SUBJECTS.find(subject => titles.some(title => title.endsWith('-' + subject.nativeName)));
+            if (fromTitle) return fromTitle;
+            try {
+                const active = localStorage.getItem('activeModule');
+                return SUBJECTS.find(subject => subject.module === active);
+            } catch {
+                return null;
+            }
+        }
+
+        function renderDashboardCoverage() {
+            const panel = document.getElementById('znx-dashboard-coverage');
+            if (!panel) return;
+            const profile = progressSnapshot?.data.profile;
+            const observed = getObservedSubjects(progressSnapshot?.data.status || {});
+            const excluded = profile?.examType ? getExcludeKeys(profile.examType) : new Set();
+            const current = getCurrentSubject();
+            const focused = panel.contains(document.activeElement) && document.activeElement.dataset.znxRefreshSubject;
+            panel.innerHTML = `<div style="display:flex;gap:12px;flex-wrap:wrap">
+                ${SUBJECTS.map(subject => {
+                    const applicable = subject.topics.some(topic => !excluded.has(topic));
+                    const acquired = observed.includes(subject);
+                    const time = progressSnapshot?.subjectAt?.[subject.id];
+                    const status = !applicable ? '不在考纲' : acquired ? '已获取' : '待获取';
+                    const color = !applicable ? '#475569' : acquired ? '#166534' : '#92400e';
+                    const action = refreshingSubject === subject ? '刷新中…' :
+                        current === subject ? '刷新数据' : '跳转并刷新';
+                    return `<div data-znx-subject="${subject.id}" style="flex:1 1 210px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#f8fafc;border:1px solid #dbe4ef;border-radius:8px">
+                        <div><strong>${subject.name}</strong> <span style="color:${color}">${status}</span>
+                        ${applicable && acquired && Number.isFinite(time) ? `<small style="display:block;color:#475569">${formatCaptureTime(time)}</small>` : ''}</div>
+                        ${applicable ? `<button type="button" data-znx-refresh-subject="${subject.id}"
+                            aria-label="${subject.name} ${action}" ${refreshingSubject ? 'disabled' : ''}
+                            style="padding:6px 10px;color:#1e3a8a;background:white;border:1px solid #a5b4c8;border-radius:6px">${action}</button>` : ''}
+                    </div>`;
+                }).join('')}
+            </div><p role="status" style="color:#374151;margin:8px 0 0"></p>`;
+            panel.querySelector('[role="status"]').textContent = dashboardRefreshMessage ||
+                (progressSnapshot ? '' : '尚未收到进度数据，可以选择科目刷新。');
+            panel.querySelectorAll('[data-znx-refresh-subject]').forEach(button => {
+                const subject = SUBJECTS.find(item => item.id === button.dataset.znxRefreshSubject);
+                button.onclick = () => refreshDashboardSubject(subject);
+                if (focused === subject.id) button.focus({ preventScroll: true });
+            });
+        }
+
+        async function waitForSubjectUi(find) {
+            const deadline = performance.now() + 4000;
+            do {
+                const result = find();
+                if (result) return result;
+                await new Promise(resolve => setTimeout(resolve, 80));
+            } while (performance.now() < deadline);
+            return null;
+        }
+
+        function getSubjectDialog() {
+            return Array.from(document.querySelectorAll('.MuiDialog-paper[role="dialog"]')).find(dialog =>
+                dialog.querySelector('.MuiDialogTitle-root h2')?.textContent.trim() === '切换到其他科目' &&
+                !dialog.closest('[aria-hidden="true"]') && dialog.getClientRects().length);
+        }
+
+        async function collectDashboardSubject(subject, account, afterNavigation = false) {
+            const acceptedAccount = snapshot => !!snapshot && (!account || snapshot.account === account);
+            const receivedOnPage = () => acceptedAccount(progressSnapshot) && observedThisPage.has(subject.id);
+            let acquired = afterNavigation && receivedOnPage();
+            if (!acquired) {
+                const response = await fetchFullJsonActively((snapshot, data) => acceptedAccount(snapshot) &&
+                    getObservedSubjects(data.status || {}).includes(subject), AbortSignal.timeout(10000));
+                acquired = !!response || (afterNavigation && receivedOnPage());
+            }
+            finishDashboardRefresh(acquired ? subject.name + '数据已刷新。' :
+                '本次未收到' + subject.name + '数据，可在对应科目页面重试。');
+        }
+
+        function finishDashboardRefresh(message) {
+            refreshingSubject = null;
+            dashboardRefreshMessage = message;
+            if (document.getElementById('znx-dashboard-modal')?.style.display === 'block') renderCharts();
+        }
+
+        async function refreshDashboardSubject(subject) {
+            if (refreshingSubject) return;
+            refreshingSubject = subject;
+            dashboardRefreshMessage = '正在获取' + subject.name + '数据…';
+            renderDashboardCoverage();
+            const account = progressSnapshot?.account;
+            if (getCurrentSubject() === subject) {
+                await collectDashboardSubject(subject, account);
+                return;
+            }
+
+            const switchLink = Array.from(document.querySelectorAll('.MuiAppBar-root a[href="#"]'))
+                .find(link => link.textContent.trim() === '切换至其他科目');
+            if (!switchLink) {
+                finishDashboardRefresh('当前页面没有科目切换入口，请回到训练或进度页再试。');
+                return;
+            }
+
+            const modal = document.getElementById('znx-dashboard-modal');
+            modal.style.display = 'none';
+            switchLink.click();
+            const dialog = await waitForSubjectUi(getSubjectDialog);
+            const action = dialog && await waitForSubjectUi(() => Array.from(dialog.querySelectorAll('button'))
+                .find(button => button.textContent.trim() === '切换到' + subject.nativeName));
+            if (!action || action.disabled) {
+                if (!dialog) modal.style.display = 'block';
+                finishDashboardRefresh('站点当前无法切换到' + subject.name + '，请查看原生科目切换提示。');
+                if (dialog) showCopyNotice(dashboardRefreshMessage, true);
+                return;
+            }
+
+            const intent = JSON.stringify({ subject: subject.id, account, pageLoad: PAGE_LOAD, expiresAt: Date.now() + 60000 });
+            try {
+                sessionStorage.setItem(REFRESH_KEY, intent);
+            } catch {
+                showCopyNotice('切换后请手动打开数据图表。');
+            }
+            action.click();
+            setTimeout(() => {
+                if (refreshingSubject !== subject) return;
+                try {
+                    if (sessionStorage.getItem(REFRESH_KEY) === intent) sessionStorage.removeItem(REFRESH_KEY);
+                } catch {}
+                finishDashboardRefresh('站点尚未完成切换。可在当前页面重新打开数据图表。');
+                showCopyNotice(dashboardRefreshMessage, true);
+            }, 12000);
+        }
+
+        async function resumeDashboardRefresh() {
+            let pending;
+            try {
+                pending = JSON.parse(sessionStorage.getItem(REFRESH_KEY));
+                if (!pending || pending.pageLoad === PAGE_LOAD) return;
+                sessionStorage.removeItem(REFRESH_KEY);
+            } catch {
+                return;
+            }
+            const subject = SUBJECTS.find(item => item.id === pending.subject);
+            if (!subject || !(pending.expiresAt > Date.now())) return;
+            if (!await waitForSubjectUi(() => getCurrentSubject() === subject)) return;
+            refreshingSubject = subject;
+            dashboardRefreshMessage = '正在获取' + subject.name + '数据…';
+            createDashboardModal();
+            await collectDashboardSubject(subject, pending.account, true);
+        }
+
         function createDashboardModal() {
             const existingModal = document.getElementById('znx-dashboard-modal');
             if (existingModal) {
@@ -813,6 +1012,7 @@
             title.style.cssText = 'text-align: center; color: #1e3a8a; margin-bottom: 30px; font-size: 32px; font-weight: bold;';
 
             const chartsContainer = document.createElement('div');
+            chartsContainer.id = 'znx-dashboard-charts';
             chartsContainer.style.cssText = `
                 display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(430px, calc((100% - 30px) / 2))), 1fr)); gap: 30px; max-width: 1400px; margin: 0 auto;
             `;
@@ -832,6 +1032,11 @@
 
             modal.appendChild(closeBtn);
             modal.appendChild(title);
+            const coverage = document.createElement('section');
+            coverage.id = 'znx-dashboard-coverage';
+            coverage.setAttribute('aria-label', '科目数据采集状态');
+            coverage.style.cssText = 'max-width:1400px;margin:0 auto 18px;color:#1f2937';
+            modal.appendChild(coverage);
             modal.appendChild(chartsContainer);
             document.body.appendChild(modal);
 
@@ -953,13 +1158,15 @@
         }
 
         function renderCharts() {
-            if (!progressSnapshot) return;
+            renderDashboardCoverage();
+            const showCharts = !!progressSnapshot && typeof window.echarts?.init === 'function';
+            document.getElementById('znx-dashboard-charts').style.display = showCharts ? 'grid' : 'none';
+            if (!showCharts) return;
             const { status, profile = {} } = progressSnapshot.data;
             const excludeKeys = getExcludeKeys(profile.examType);
 
             const rows = getProgressRows(status, excludeKeys);
             const showExamAbility = rows.some(row => row.examAbility !== null);
-            const filterTopics = keys => orderedTopics(keys, excludeKeys).filter(key => TOPIC_NAMES[key]);
 
             // 1. 原生级进度矩阵
             const matrixContainer = document.getElementById('znx-chart-bar');
@@ -1009,37 +1216,34 @@
             matrixContainer.innerHTML = matrixHtml;
 
             // 2. 三维能力雷达图
-            const detailed = status.topic_to_detailedProgress || {};
-            const radarTopics = filterTopics(Object.keys(detailed)).filter(k => detailed[k].CONCEPTS > 0 || detailed[k].SIMPLE_APPLICATION > 0);
-            const indicator = radarTopics.map(k => ({ name: TOPIC_NAMES[k], max: 100 }));
-            const valConcepts = [], valApp = [], valCombo = [];
-            radarTopics.forEach(k => {
-                const { CONCEPTS, SIMPLE_APPLICATION, COMBO_SKILL } = detailed[k];
-                valConcepts.push(Number.isFinite(CONCEPTS) ? (CONCEPTS * 100).toFixed(1) : null);
-                valApp.push(Number.isFinite(SIMPLE_APPLICATION) ? (SIMPLE_APPLICATION * 100).toFixed(1) : null);
-                valCombo.push(Number.isFinite(COMBO_SKILL) ? (COMBO_SKILL * 100).toFixed(1) : null);
-            });
+            const radarTopics = getRadarTopics(status, excludeKeys, progressSnapshot.receivedAt?.topic_to_detailedProgress);
+            const missingAxes = new Set(radarTopics.filter(topic => topic.values.every(value => value === null)).map(topic => topic.name));
+            const radarSeries = RADAR_METRICS.map(([, name], index) => {
+                const value = radarTopics.map(topic => topic.values[index]);
+                const partial = value.includes(null);
+                return { name, value, symbol: partial ? 'none' : 'circle', lineStyle: { type: partial ? 'dashed' : 'solid' } };
+            }).filter(series => series.value.some(Number.isFinite));
+            const radarNotes = [
+                missingAxes.size ? '* 暂无数据' : '',
+                radarSeries.some(series => series.value.includes(null)) ? '虚线表示该项指标有缺失' : ''
+            ].filter(Boolean).join('　');
             const radarChart = getDashboardChart('znx-chart-radar');
             const radarWidth = radarChart.getWidth();
             const radarRadius = Math.max(24, Math.min(radarWidth * 0.34, (radarWidth - 250) / 2, radarChart.getHeight() * 0.43));
             radarChart.setOption({
-                title: { text: '知识点三维能力雷达', left: 'center' },
-                tooltip: {},
+                title: { text: '知识点三维能力雷达', left: 'center',
+                    subtext: radarNotes },
+                tooltip: { formatter: ({ name, value }) => [name, ...radarTopics.map((topic, i) =>
+                    topic.name + '：' + (Number.isFinite(value?.[i]) ? value[i].toFixed(1) + '%' : '暂无数据'))].join('<br>') },
                 legend: { top: 'bottom' },
                 radar: {
-                    indicator: indicator.length > 0 ? indicator : [{ name: '暂无数据', max: 100 }],
+                    indicator: radarTopics.map(topic => ({ name: topic.name, max: 100 })),
                     radius: radarRadius,
                     axisNameGap: 8,
-                    axisName: { fontSize: 14, width: 90, overflow: 'breakAll' }
+                    axisName: { fontSize: 12, width: 80, overflow: 'breakAll',
+                        formatter: name => missingAxes.has(name) ? name + ' *' : name }
                 },
-                series: [{
-                    type: 'radar',
-                    data: [
-                        { value: valConcepts, name: '概念掌握' },
-                        { value: valApp, name: '简单应用' },
-                        { value: valCombo, name: '综合技巧' }
-                    ]
-                }]
+                series: [{ type: 'radar', data: radarSeries }]
             });
 
             const daily = getDailyPractice(status.progress_report_info?.mock_exam_correct_rate_info);
@@ -1187,14 +1391,13 @@
                 chartBtn.appendChild(wrapper); chartBtn.appendChild(ripple);
 
                 chartBtn.addEventListener('click', async () => {
-                    const snapshot = progressSnapshot || await fetchFullJsonActively();
-                    if (!snapshot) {
-                        alert('未能调取到熟练度 JSON 数据，请确认知能行是否已登录并刷新页面！'); return;
-                    }
                     if (!await loadECharts()) {
                         alert('图表库 ECharts 加载失败，请再次点击数据图表重试。'); return;
                     }
                     createDashboardModal();
+                    if (!progressSnapshot && !refreshingSubject) {
+                        await fetchFullJsonActively(() => true, AbortSignal.timeout(10000));
+                    }
                 });
 
                 tabContainer.appendChild(chartBtn);
@@ -1210,7 +1413,11 @@
         onDomReady(() => {
             observer.observe(document.body, { childList: true, subtree: true });
             injectTabs();
-            loadECharts();
+            const chartsReady = loadECharts();
+            chartsReady.then(() => {
+                if (document.getElementById('znx-dashboard-modal')?.style.display === 'block') renderCharts();
+            });
+            resumeDashboardRefresh();
         });
     }
 
@@ -1412,6 +1619,36 @@
                 }
                 .MuiDialog-paper[data-znx-finish-test-dialog] {
                     background: rgba(${glassRgb}, 0.65) !important;
+                }
+
+                /* 本轮训练归纳卡与成果/笔记弹窗：让壁纸透过指定表面。 */
+                #root [data-znx-training-recap-shell],
+                #root [data-znx-review-test-shell] {
+                    background: transparent !important;
+                }
+                #root [data-znx-review-test-shell] {
+                    backdrop-filter: none !important;
+                    -webkit-backdrop-filter: none !important;
+                    transform: none !important;
+                }
+                #root [data-znx-training-recap-card],
+                #root [data-znx-review-test-card],
+                #root [data-znx-review-test-actions] {
+                    background: rgba(${glassRgb}, 0.5) !important;
+                    backdrop-filter: blur(10px) !important;
+                    -webkit-backdrop-filter: blur(10px) !important;
+                    border: 1px solid rgba(255, 255, 255, 0.3) !important;
+                    border-radius: 12px !important;
+                }
+                .MuiDialog-paper[data-znx-training-task-dialog] {
+                    background: rgba(${glassRgb}, 0.65) !important;
+                    backdrop-filter: blur(20px) !important;
+                    -webkit-backdrop-filter: blur(20px) !important;
+                }
+                .MuiDialog-paper[data-znx-training-task-dialog] > .MuiDialogTitle-root,
+                .MuiDialog-paper[data-znx-training-task-dialog] > .MuiDialogContent-root,
+                .MuiDialog-paper[data-znx-training-task-dialog] > .MuiDialogActions-root {
+                    background: transparent !important;
                 }
 
                 /* E. 做题面板 Bootstrap (opacity: 0.5, blur: 10px) */
@@ -1778,6 +2015,43 @@
             });
         }
 
+        function markTrainingTaskSurfaces() {
+            const shells = new Set();
+            const reviewSurfaces = { shell: new Set(), card: new Set(), actions: new Set() };
+            document.querySelectorAll('#root .ItuNqoKx0AHwZ4oyhli0G').forEach(card => {
+                const content = card.querySelector('._3UKrdsn_MVrVP3ikIA3KeJ');
+                const matches = !!content && /理解归纳在笔记里/.test(content.textContent);
+                card.toggleAttribute('data-znx-training-recap-card', matches);
+                const shell = card.closest('._1OqlLiE-C2ze43rNGNzdNy');
+                if (matches && shell) shells.add(shell);
+                if (!shell || !/再不复习就忘了\s*[！!]\s*综合测试/.test(content?.textContent || '')) return;
+                const actions = shell.querySelector(':scope > ._1GH8uYjRPopnGvvZ8xKt-g');
+                if (!Array.from(actions?.querySelectorAll('button') || []).some(button =>
+                    button.textContent.trim() === '元气满满')) return;
+                reviewSurfaces.shell.add(shell);
+                reviewSurfaces.card.add(card);
+                reviewSurfaces.actions.add(actions);
+            });
+            for (const [surface, nodes] of Object.entries(reviewSurfaces)) {
+                const attribute = 'data-znx-review-test-' + surface;
+                document.querySelectorAll('[' + attribute + ']').forEach(el => {
+                    if (!nodes.has(el)) el.removeAttribute(attribute);
+                });
+                nodes.forEach(el => { if (!el.hasAttribute(attribute)) el.setAttribute(attribute, ''); });
+            }
+            document.querySelectorAll('[data-znx-training-recap-shell]').forEach(shell => {
+                if (!shells.has(shell)) shell.removeAttribute('data-znx-training-recap-shell');
+            });
+            shells.forEach(shell => shell.setAttribute('data-znx-training-recap-shell', ''));
+            document.querySelectorAll('.MuiDialog-paper[role="dialog"]').forEach(dialog => {
+                const content = dialog.querySelector('.MuiDialogContent-root');
+                const title = dialog.querySelector('.MuiDialogTitle-root');
+                const badge = !!dialog.querySelector('#badgePageCloseIcon') && /成功攻克突破口/.test(content?.textContent || '');
+                const notes = /学长建议[：:]如何[作做]笔记/.test(title?.textContent || '');
+                dialog.toggleAttribute('data-znx-training-task-dialog', badge || notes);
+            });
+        }
+
         function markFinishTestDialog() {
             document.querySelectorAll('.MuiDialog-paper[role="dialog"]').forEach(dialog => {
                 const title = dialog.querySelector('.MuiDialogTitle-root h2');
@@ -1804,6 +2078,7 @@
                     restoreTrainingVisuals();
                     markTrainingOverviewSurfaces();
                     markFinishTestDialog();
+                    markTrainingTaskSurfaces();
                     markAccountSettingsSurface();
                     injectMainTabButton();
                 };
@@ -2645,24 +2920,248 @@
             return null;
         }
 
-        const QUESTION_FOOTER_SELECTOR = '.jumbotron, div[class*="jumbotron"], div[class*="_3o6JR"], div[class*="_1ktiDhx"]';
-        const QUESTION_ACTION_LABELS = new Set(['提交答案', '继续', '再试一次', '查看题解', '显示答案', '想看答案']);
+        const QUESTION_CARD_SELECTOR = '.jumbotron, div[class*="jumbotron"]';
+        const QUESTION_STEM_SELECTOR = 'div[name="ProblemItemElement"], div[class*="ProblemItem"]';
+        const QUESTION_FOOTER_SELECTOR = '._3U8rukG01KIWMj1lwvUwjq, ._3o6JR3i2OgvQiLQ1EHnFmQ, ._255o8TXkq5lm9O2fXXei4W';
+        const QUESTION_STEPS = [
+            { ids: new Set(['checkAnswerButton', 'submitButton']), labels: new Set(['提交答案']) },
+            { ids: new Set(['continueButton', 'tryAgainButton', 'retryButton']), labels: new Set(['继续', '再试一次', '下一题', '下一步']) },
+            { ids: new Set(['solutionButton']), labels: new Set(['查看题解', '显示答案', '想看答案']) }
+        ];
+        const QUESTION_ACTION_LABELS = new Set(QUESTION_STEPS.slice(0, 2).flatMap(step => [...step.labels]));
         const CHOICE_INPUT_SELECTOR = 'input[name="choice"][type="radio"], input[name="choice"][type="checkbox"]';
 
-        function findPrimaryActionButton(questionContext) {
-            const isAvailable = button => !button.matches(':disabled, [aria-disabled="true"], .disabled') &&
-                !button.closest('[aria-hidden="true"]') && isVisibleElement(button);
-            for (const id of ['checkAnswerButton', 'continueButton', 'retryButton', 'submitButton']) {
-                const button = [...document.querySelectorAll(`button#${id}, input#${id}, [role="button"]#${id}`)].find(isAvailable);
-                if (button) return button;
+        const TRAINING_START_SELECTOR = '#root button._3PKnc6pEGu7N8s8HYfTF2G';
+        const TRAINING_CONTINUE_SELECTOR = '#root ._1OqlLiE-C2ze43rNGNzdNy button';
+        const REVIEW_TEST_ACTIONS_SELECTOR = '#root [data-znx-review-test-actions]';
+        const DIALOG_SELECTOR = 'dialog[open], [role="dialog"], [role="alertdialog"], .MuiDialog-root, .modal-dialog';
+        const INACTIVE_SCOPE_SELECTOR = '[aria-hidden="true"], [hidden], [inert]';
+        const DIALOG_BUTTON_SELECTOR = 'button, [role="button"], input[type="button"], input[type="submit"]';
+        const DIALOG_HEADER_SELECTOR = '.MuiDialogTitle-root, .modal-header, header';
+        const DIALOG_FOOTER_SELECTOR = '.MuiDialogActions-root, .modal-footer, footer';
+        const SITE_CLOSE_ICON = 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z'
+            .replace(/\s/g, '');
+        const LEGACY_DIALOG_CLOSE_SELECTOR = 'button#closeBasicKnowledgeModal, button#badgePageCloseIcon';
+
+        function isAvailableAction(button) {
+            return !!button && !button.matches(':disabled, [aria-disabled="true"], .disabled') &&
+                !button.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(button);
+        }
+
+        function getUncoveredControlRect(control) {
+            const rect = control?.getBoundingClientRect();
+            if (!rect) return null;
+            const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            return hit && control.contains(hit) ? rect : null;
+        }
+
+        function getOpenDialogs() {
+            return Array.from(document.querySelectorAll(DIALOG_SELECTOR)).filter(dialog =>
+                !dialog.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(dialog));
+        }
+
+        function getForegroundDialog(dialogs) {
+            const candidates = dialogs.filter(dialog => !dialogs.some(other => other !== dialog && dialog.contains(other)));
+            return candidates.length === 1 ? candidates[0] : null;
+        }
+
+        function getActionLabel(button) {
+            const labelIds = button.getAttribute('aria-labelledby')?.trim().split(/\s+/) || [];
+            const referencedLabel = labelIds.map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
+            return (referencedLabel || button.getAttribute('aria-label') || button.textContent.trim() ||
+                (button.tagName === 'INPUT' ? button.value : '') || button.title || '').trim();
+        }
+
+        function hasCloseLabel(label) {
+            return /^(?:关闭(?:弹窗|对话框|题解)?|close(?: dialog| modal)?)$/i.test(label);
+        }
+
+        function hasDecisionLabel(label) {
+            return /^(?:确认|确定|取消|删除|放弃|保存|提交|退出|结束|显示答案|(?:confirm|cancel|delete|discard|save|submit)\b|(?:是的|点错了|否|yes|no)$)/i.test(label);
+        }
+
+        function isHeaderCloseIcon(button, dialog, label) {
+            if (label && !hasCloseLabel(label) && !/^[×✕✖]$/.test(label)) return false;
+            const header = button.closest(DIALOG_HEADER_SELECTOR);
+            if (!header || !dialog.contains(header)) return false;
+            const hasCloseIcon = /^[×✕✖]$/.test(label) ||
+                Array.from(button.querySelectorAll('svg[viewBox="0 0 24 24"] path[d]')).some(path =>
+                    path.getAttribute('d').replace(/\s/g, '') === SITE_CLOSE_ICON);
+            if (!hasCloseIcon) return false;
+            const panel = dialog.getBoundingClientRect();
+            const bounds = header.getBoundingClientRect();
+            const titleInset = Math.max(24, Math.min(72, panel.height / 3));
+            if (bounds.top < panel.top - 8 || bounds.top > panel.top + titleInset) return false;
+            if (getComputedStyle(button).cssFloat === 'right') return true;
+            const iconBounds = button.getBoundingClientRect();
+            return iconBounds.left + iconBounds.width / 2 >= bounds.left + bounds.width * 0.7 &&
+                iconBounds.right <= bounds.right + 8;
+        }
+
+        function findDialogDismissAction(dialog) {
+            if (dialog.closest('[role="alertdialog"]') ||
+                Array.from(dialog.querySelectorAll('form, input:not([type="hidden"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [contenteditable="true"]'))
+                    .some(control => !control.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(control))) return null;
+
+            const visibleButtons = Array.from(dialog.querySelectorAll(DIALOG_BUTTON_SELECTOR))
+                .filter(button => !button.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(button));
+            if (visibleButtons.some(button => button.matches('button[type="submit"], input[type="submit"]') ||
+                hasDecisionLabel(getActionLabel(button)) ||
+                hasDecisionLabel(button.textContent.trim()))) return null;
+            const buttons = visibleButtons.filter(isAvailableAction);
+            const explicit = buttons.filter(button => hasCloseLabel(getActionLabel(button)));
+            const solution = dialog.querySelector('#solution');
+            if (explicit.length === 1 && isVisibleElement(solution) && !solution.closest(INACTIVE_SCOPE_SELECTOR)) return explicit[0];
+            const dismiss = explicit.length ? explicit : buttons.filter(button => {
+                const label = getActionLabel(button);
+                return !label && button.matches('[data-dismiss="modal"], [data-bs-dismiss="modal"]');
+            });
+            const icons = buttons.filter(button => isHeaderCloseIcon(button, dialog, getActionLabel(button)));
+            const legacy = buttons.filter(button => button.matches(LEGACY_DIALOG_CLOSE_SELECTOR) &&
+                (!getActionLabel(button) || /^[×✕✖]$/.test(getActionLabel(button))));
+            const candidates = [dismiss, icons, legacy].find(group => group.length);
+            if (candidates?.length !== 1) return null;
+            const competingActions = visibleButtons.filter(button => button !== candidates[0] &&
+                (button.parentElement === dialog || button.closest(DIALOG_FOOTER_SELECTOR)) &&
+                !dismiss.includes(button) && !icons.includes(button) && !legacy.includes(button));
+            if (!competingActions.length) return candidates[0];
+
+            // A sole plain footer button can coexist with the title close control.
+            const footerButtons = visibleButtons.filter(button => button.closest(DIALOG_FOOTER_SELECTOR));
+            const [footerButton] = footerButtons;
+            const plainFooterButton = footerButton?.matches('button[type="button"], button:not([type]), input[type="button"]') &&
+                !footerButton.form && isAvailableAction(footerButton);
+            return icons.length === 1 && competingActions.length === 1 && footerButtons.length === 1 &&
+                footerButton === competingActions[0] && plainFooterButton ? icons[0] : null;
+        }
+
+        function findHomeTrainingAction() {
+            if (!/^\/(?:module\/?)?$/.test(location.pathname)) return null;
+            const tab = document.querySelector('#root #modulePageTabs训练[aria-selected="true"]');
+            if (!isAvailableAction(tab)) return null;
+            const entryLabel = /^(?:下一个突破口|(?:开始|进入|继续)(?:专项)?(?:训练|测试|刷题|做题))$/;
+            const entries = Array.from(document.querySelectorAll('#root #bottomButton .MuiButtonGroup-root > button'))
+                .filter(button => entryLabel.test(getActionLabel(button)) && isAvailableAction(button));
+            return entries.length === 1 && getUncoveredControlRect(entries[0]) ? entries[0] : null;
+        }
+
+        function findTrainingPageAction() {
+            const candidates = (selector, label) => Array.from(document.querySelectorAll(selector))
+                .filter(button => getActionLabel(button) === label && isAvailableAction(button));
+            const review = Array.from(document.querySelectorAll(REVIEW_TEST_ACTIONS_SELECTOR))
+                .filter(bar => !bar.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(bar));
+            if (review.length) {
+                const actions = candidates(REVIEW_TEST_ACTIONS_SELECTOR + ' button', '元气满满');
+                return review.length === 1 && actions.length === 1 ? actions[0] : null;
+            }
+            const anchor = document.querySelector('#root #weaknessDisplayContainer');
+            const start = anchor && !anchor.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(anchor)
+                ? candidates(TRAINING_START_SELECTOR, '开始训练') : [];
+            const actions = start.length ? start : candidates(TRAINING_CONTINUE_SELECTOR, '继续');
+            if (!actions.length) return findHomeTrainingAction();
+            return actions.length === 1 ? actions[0] : null;
+        }
+
+        function getEnterQuestionPanels() {
+            const stems = Array.from(document.querySelectorAll(QUESTION_STEM_SELECTOR))
+                .filter(stem => !stem.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(stem));
+            const panels = Array.from(new Set(stems.map(stem => stem.closest(QUESTION_CARD_SELECTOR) || stem)));
+            if (panels.length) return panels.filter(panel => !panels.some(other => other !== panel && panel.contains(other)));
+            const context = findQuestionInteractionContext();
+            return context && !context.closest(INACTIVE_SCOPE_SELECTOR) ? [context] : [];
+        }
+
+        function getQuestionActionScopes(panel, panels) {
+            // The native footer can be a sibling of the problem's own panel.
+            for (let parent = panel; parent; parent = parent.parentElement) {
+                if (panels.some(other => other !== panel && parent.contains(other))) break;
+                const footers = Array.from(parent.querySelectorAll(QUESTION_FOOTER_SELECTOR))
+                    .filter(footer => !footer.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(footer));
+                if (footers.length) return footers.length === 1 ? footers : [];
+                if (parent.id === 'root' || parent === document.body) break;
+            }
+            return [];
+        }
+
+        function getQuestionButtons(scopes) {
+            return Array.from(new Set(scopes.flatMap(scope =>
+                Array.from(scope.querySelectorAll(DIALOG_BUTTON_SELECTOR))))).filter(button =>
+                !button.closest(INACTIVE_SCOPE_SELECTOR) && isVisibleElement(button));
+        }
+
+        const submittedQuestions = new WeakMap();
+
+        function matchesQuestionStep(button, step) {
+            return step.ids.has(button.id) || step.labels.has(getActionLabel(button));
+        }
+
+        function rememberQuestionSubmission(event) {
+            const button = event.target instanceof Element && event.target.closest(DIALOG_BUTTON_SELECTOR);
+            if (!button || !matchesQuestionStep(button, QUESTION_STEPS[0]) ||
+                !isAvailableAction(button) || getOpenDialogs().length) return;
+            const panels = getEnterQuestionPanels();
+            const owners = panels.map(panel => [panel, getQuestionActionScopes(panel, panels)])
+                .filter(([panel, scopes]) => panel.contains(button) || scopes.some(scope => scope.contains(button)));
+            if (owners.length !== 1) return;
+            const [[panel, scopes]] = owners;
+            const staleActions = getQuestionButtons([panel, ...scopes]).filter(candidate =>
+                isAvailableAction(candidate) && QUESTION_STEPS.slice(1).some(step => matchesQuestionStep(candidate, step)));
+            submittedQuestions.set(panel, new Set(staleActions));
+        }
+
+        function findQuestionStepAction(panel, scopes) {
+            const owned = getQuestionButtons([panel]);
+            const footer = getQuestionButtons(scopes);
+            const [submit, advance, solution] = QUESTION_STEPS;
+            const choices = [
+                [owned, submit], [owned, advance],
+                [footer, submit], [footer, advance],
+                [owned, solution], [footer, solution]
+            ];
+            const stale = submittedQuestions.get(panel);
+            for (const [buttons, step] of choices) {
+                const matching = buttons.filter(button => matchesQuestionStep(button, step));
+                if (!matching.length) continue;
+                // A disabled submit still means this question is awaiting an answer.
+                const available = matching.filter(button => isAvailableAction(button) && (step === submit || !stale?.has(button)));
+                return available.length === 1 ? available[0] : null;
+            }
+            return null;
+        }
+
+        function hasNativeEnterTarget(active) {
+            return !!active && (active.isContentEditable || active.matches(
+                'button, input, textarea, select, a[href], summary, [role="button"], [role="link"], [role="textbox"], ' +
+                '[role="combobox"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"]'));
+        }
+
+        function resolveEnterAction(event, dialogs) {
+            if (event.ctrlKey || event.altKey || event.metaKey) return null;
+            const active = document.activeElement;
+            const nativeFocus = hasNativeEnterTarget(active);
+            if (dialogs.length) {
+                if (event.shiftKey || nativeFocus) return null;
+                const dialog = getForegroundDialog(dialogs);
+                return dialog ? findDialogDismissAction(dialog) : null;
             }
 
-            const isQuestionAction = button => isAvailable(button) && QUESTION_ACTION_LABELS.has(button.textContent.trim());
-            const inQuestion = [...questionContext.querySelectorAll('button, [role="button"]')].find(isQuestionAction);
-            if (inQuestion) return inQuestion;
+            const panels = getEnterQuestionPanels();
+            if (!panels.length) return event.shiftKey || nativeFocus ? null : findTrainingPageAction();
+            const focused = panels.filter(panel => panel.contains(active));
+            const current = focused.length ? focused : panels;
+            if (current.length !== 1) return null;
 
-            return [...document.querySelectorAll('button, [role="button"]')].find(button =>
-                button.closest(QUESTION_FOOTER_SELECTOR) && isQuestionAction(button)) || null;
+            const panel = current[0];
+            const scopes = getQuestionActionScopes(panel, panels);
+            const focusIsScoped = panel.contains(active) || scopes.some(scope => scope.contains(active));
+            const answerField = focusIsScoped && active?.matches('input#answer, textarea#answer') && !active.form;
+            if (event.shiftKey && !(answerField && active.tagName === 'TEXTAREA')) return null;
+            if (nativeFocus) {
+                const answerShortcut = answerField && (active.tagName === 'INPUT' || event.shiftKey);
+                const choiceFocus = focusIsScoped && active.matches(CHOICE_INPUT_SELECTOR);
+                if (!answerShortcut && !choiceFocus) return null;
+            }
+            return findQuestionStepAction(panel, scopes);
         }
 
         // 选项 ID 代表选项身份，数字键按用户看到的物理顺序映射。
@@ -2679,7 +3178,7 @@
 
             const visibleOptions = [];
             for (const el of options) {
-                if (!isVisibleElement(el) || el.closest('[aria-hidden="true"]') ||
+                if (!isVisibleElement(el) || el.closest(INACTIVE_SCOPE_SELECTOR) ||
                     options.has(el.parentElement?.closest(choiceSelector))) continue;
 
                 const text = el.textContent.trim();
@@ -2691,8 +3190,176 @@
             return visibleOptions.map(option => option.el);
         }
 
+        function editableFocus(element) {
+            return !!element && (element.isContentEditable || element.matches('textarea, select, [role="textbox"], [role="combobox"]') ||
+                (element.tagName === 'INPUT' && !['radio', 'checkbox', 'button', 'submit', 'hidden'].includes(element.type)));
+        }
+
+        function findTypingAnswer(context, active) {
+            if (active !== document.body && active !== document.documentElement) return null;
+            const answer = context.querySelector('input#answer:not(:disabled):not([readonly]), textarea#answer:not(:disabled):not([readonly])');
+            return isAvailableAction(answer) ? answer : null;
+        }
+
+        function getChoiceShortcuts(context, active) {
+            if (!context || editableFocus(active) || findTypingAnswer(context, active)) return [];
+            return getSortedChoiceOptions(context).slice(0, 5).map(option => {
+                const target = option.querySelector('input[type="radio"], input[type="checkbox"]') || option;
+                return isAvailableAction(option) && !target.matches(':disabled, [aria-disabled="true"], .disabled') &&
+                    !target.closest(INACTIVE_SCOPE_SELECTOR) ? { option, target } : null;
+            });
+        }
+
+        function setupKeyboardHints() {
+            const desktop = window.matchMedia('(hover: hover) and (pointer: fine)');
+            const enterHintAttr = 'data-znx-enter-hint';
+            const style = document.createElement('style');
+            style.id = 'znx-key-hints-style';
+            style.textContent = `
+                [data-znx-enter-hint] { white-space: nowrap; min-inline-size: max-content; }
+                [data-znx-enter-hint]::after {
+                    content: "(Enter)";
+                    content: "(Enter)" / "";
+                    display: inline-block;
+                    flex: none;
+                    margin-inline-start: .42em;
+                    font-size: clamp(11px, .86em, 14px);
+                    font-weight: 500;
+                    text-transform: none;
+                    opacity: .72;
+                }
+            `;
+            const layer = document.createElement('div');
+            layer.id = 'znx-key-hints';
+            layer.setAttribute('aria-hidden', 'true');
+            layer.style.cssText = 'position:fixed;inset:0;z-index:2147483640;pointer-events:none;overflow:hidden';
+            const size = 24;
+            const gap = 8;
+            const hints = ['1', '2', '3', '4', '5'].map(key => {
+                const badge = document.createElement('kbd');
+                badge.textContent = key;
+                badge.hidden = true;
+                badge.style.cssText = `position:absolute;box-sizing:border-box;width:${size}px;height:${size}px;
+                    text-align:center;font:600 12px/22px system-ui,sans-serif;color:var(--znx-tab-text,#444);
+                    background:rgba(var(--znx-glass-rgb,255,255,255),.5);
+                    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+                    border:1px solid rgba(255,255,255,.3);border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.08)`;
+                layer.append(badge);
+                return badge;
+            });
+            let frame = null;
+            let observed = new Set();
+            let enterTarget = null;
+
+            const moveEnterHint = target => {
+                if (enterTarget === target) return;
+                enterTarget?.removeAttribute(enterHintAttr);
+                enterTarget = target;
+                enterTarget?.setAttribute(enterHintAttr, '');
+            };
+
+            const render = () => {
+                frame = null;
+                const dialogs = getOpenDialogs();
+                const choices = dialogs.length ? [] :
+                    getChoiceShortcuts(findQuestionInteractionContext(), document.activeElement);
+                const action = resolveEnterAction({}, dialogs);
+                moveEnterHint(getUncoveredControlRect(action) ? action : null);
+                const targets = choices.map(choice => choice?.option);
+                const next = new Set([action, ...targets].filter(Boolean));
+                for (const target of observed) {
+                    if (!next.has(target)) resize?.unobserve(target);
+                }
+                for (const target of next) {
+                    if (!observed.has(target)) resize?.observe(target);
+                }
+                observed = next;
+
+                const viewportWidth = document.documentElement.clientWidth;
+                const viewportHeight = document.documentElement.clientHeight;
+                hints.forEach((badge, index) => {
+                    const rect = targets[index]?.getBoundingClientRect();
+                    const y = rect ? rect.top + rect.height / 2 : 0;
+                    badge.hidden = !rect || rect.right <= 0 || rect.right + gap + size > viewportWidth ||
+                        y - size / 2 < 0 || y + size / 2 > viewportHeight;
+                    if (badge.hidden) return;
+                    badge.style.left = rect.right + gap + 'px';
+                    badge.style.top = y - size / 2 + 'px';
+                });
+            };
+            const schedule = () => {
+                if (desktop.matches && frame === null) frame = requestAnimationFrame(render);
+            };
+            const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+            const mutations = new MutationObserver(records => {
+                if (records.some(record => !layer.contains(record.target))) schedule();
+            });
+            const syncDesktop = () => {
+                if (!desktop.matches) {
+                    mutations.disconnect();
+                    resize?.disconnect();
+                    observed.clear();
+                    if (frame !== null) cancelAnimationFrame(frame);
+                    frame = null;
+                    moveEnterHint(null);
+                    style.remove();
+                    layer.remove();
+                    return;
+                }
+                if (!style.isConnected) document.head.append(style);
+                if (!layer.isConnected) document.body.append(layer);
+                mutations.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
+                    attributeFilter: ['aria-hidden', 'hidden', 'inert', 'aria-disabled', 'disabled', 'class', 'style',
+                        'open', 'type', 'aria-label', 'aria-labelledby', 'aria-selected', 'id', 'name', 'readonly', 'data-znx-review-test-actions'] });
+                schedule();
+            };
+            desktop.addEventListener('change', syncDesktop);
+            window.addEventListener('resize', schedule);
+            window.addEventListener('popstate', schedule);
+            window.addEventListener('scroll', schedule, { capture: true, passive: true });
+            for (const event of ['focusin', 'focusout', 'input', 'change', 'transitionend', 'animationend']) {
+                document.addEventListener(event, schedule, true);
+            }
+            syncDesktop();
+        }
+
         const KeyboardManager = {
             isBound: false,
+            enterClaimed: false,
+            nativeEnterActivation: false,
+
+            resetEnter() {
+                this.enterClaimed = false;
+                this.nativeEnterActivation = false;
+            },
+
+            handleEnter(e, dialogs) {
+                if (this.enterClaimed || (e.repeat && this.nativeEnterActivation)) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    return;
+                }
+                if (e.repeat) return;
+
+                const action = resolveEnterAction(e, dialogs);
+                if (!action?.isConnected) {
+                    const focused = document.activeElement;
+                    if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey &&
+                        focused?.matches(DIALOG_BUTTON_SELECTOR + ', a[href], summary')) {
+                        this.nativeEnterActivation = dialogs.length ? dialogs.some(dialog => dialog.contains(focused)) :
+                            !!focused.closest(QUESTION_CARD_SELECTOR + ', ' + QUESTION_STEM_SELECTOR + ', ' + QUESTION_FOOTER_SELECTOR) ||
+                            focused === findTrainingPageAction();
+                    }
+                    this.trace('enter-no-target');
+                    return;
+                }
+
+                this.enterClaimed = true;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                this.trace('enter-target-found', { buttonId: action.id, buttonText: getActionLabel(action) });
+                action.click();
+            },
 
             trace(stage, details = {}) {
                 console.log('[ZNX-KBD]', stage, {
@@ -2716,7 +3383,13 @@
                 }
                 this.isBound = true;
                 this.trace('listener-registering', { target: 'window', capture: true });
+                setupKeyboardHints();
 
+                window.addEventListener('keyup', e => {
+                    if (e.key === 'Enter' || e.keyCode === 13) this.resetEnter();
+                }, true);
+                window.addEventListener('blur', () => this.resetEnter());
+                window.addEventListener('click', rememberQuestionSubmission, true);
                 window.addEventListener('keydown', (e) => {
                 const isDiagnosticKey = e.key === 'Enter' || /^[1-5]$/.test(e.key);
                 if (isDiagnosticKey) this.trace('keydown-received', {
@@ -2727,19 +3400,16 @@
                     isTrusted: e.isTrusted
                 });
 
-                // 0. 环境隔离判断：仅在可见的做题上下文中接管按键，Modal 始终保留原生交互。
-                const questionContext = findQuestionInteractionContext();
-                const hasOpenModal = Array.from(
-                    document.querySelectorAll('.MuiDialog-root, [role="dialog"], .modal-dialog')
-                ).some(el => {
-                    return el.getAttribute('aria-hidden') !== 'true' && isVisibleElement(el);
-                });
-                if (!questionContext) {
-                    if (isDiagnosticKey) this.trace('ignored-no-question-context', { key: e.key });
+                if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+                const dialogs = getOpenDialogs();
+                if (e.key === 'Enter' || e.keyCode === 13) {
+                    this.handleEnter(e, dialogs);
                     return;
                 }
-                if (hasOpenModal) {
-                    if (isDiagnosticKey) this.trace('ignored-modal-open', { key: e.key });
+                if (dialogs.length) return;
+                const questionContext = findQuestionInteractionContext();
+                if (!questionContext) {
+                    if (isDiagnosticKey) this.trace('ignored-no-question-context', { key: e.key });
                     return;
                 }
 
@@ -2754,67 +3424,29 @@
                     return;
                 }
 
-                // 2. 检查当前焦点是否在可编辑文本输入框内
                 const activeEl = document.activeElement;
-                const isMultilineInput = activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
-                const isSingleLineInput = activeEl && (
-                    (activeEl.tagName === 'INPUT' && !['radio', 'checkbox', 'button', 'submit', 'hidden'].includes((activeEl.type || '').toLowerCase())) ||
-                    activeEl.getAttribute('role') === 'textbox'
-                );
-                const isInAnyInput = isMultilineInput || isSingleLineInput;
-
-                // 3. 回车键 Primary Action 智能代理
-                if (e.key === 'Enter' || e.keyCode === 13) {
-                    // 多行 TEXTAREA 内未按 Shift 时交由原生换行
-                    if (isMultilineInput && !e.shiftKey) {
-                        this.trace('ignored-multiline-input', { key: e.key });
-                        return;
-                    }
-
-                    const primaryBtn = findPrimaryActionButton(questionContext);
-                    if (primaryBtn && document.body.contains(primaryBtn)) {
-                        this.trace('enter-target-found', { buttonId: primaryBtn.id, buttonText: (primaryBtn.innerText || primaryBtn.textContent || '').trim() });
-                        e.preventDefault();
-                        primaryBtn.click();
-                        console.log('⚡ [ZhiNengX] 回车触发行动按键:', (primaryBtn.innerText || primaryBtn.textContent || '').trim());
-                        return;
-                    }
-                    this.trace('enter-no-target', { key: e.key });
-                }
-
-                // 4. 数字键 1~5 物理纵向位置自然绑定
-                if (isInAnyInput) {
+                if (editableFocus(activeEl)) {
                     if (isDiagnosticKey) this.trace('ignored-editable-input', { key: e.key });
                     return;
                 }
 
                 // 空焦点下先把输入交给当前题卡的答题框，浏览器会原生写入本次按键。
-                const hasPageFocus = activeEl === document.body || activeEl === document.documentElement;
-                if (hasPageFocus && !e.defaultPrevented && !e.isComposing && e.key.length === 1 && e.key.trim()) {
-                    const answer = questionContext.querySelector('input#answer:not(:disabled):not([readonly]), textarea#answer:not(:disabled):not([readonly])');
-                    if (isVisibleElement(answer)) {
+                if (e.key.length === 1 && e.key.trim()) {
+                    const answer = findTypingAnswer(questionContext, activeEl);
+                    if (answer) {
                         answer.focus();
                         if (document.activeElement === answer) return;
                     }
                 }
 
                 if (/^[1-5]$/.test(e.key)) {
-                    const numVal = Number(e.key);
-                    const sortedOptions = getSortedChoiceOptions(questionContext);
-                    if (sortedOptions.length >= numVal) {
-                        const targetOption = sortedOptions[numVal - 1];
-                        if (targetOption && document.body.contains(targetOption)) {
-                            const innerInput = targetOption.querySelector('input[type="radio"], input[type="checkbox"]');
-                            const clickTarget = innerInput || targetOption;
-                            if (targetOption.matches(':disabled, [aria-disabled="true"], .disabled') ||
-                                clickTarget.matches(':disabled, [aria-disabled="true"], .disabled')) return;
-                            e.preventDefault();
-                            clickTarget.click();
-                            console.log(`⚡ [ZhiNengX] 数字键 ${numVal} 选中肉眼第 ${numVal} 行选项:`, (targetOption.innerText || targetOption.textContent || '').trim());
-                            return;
-                        }
+                    const choice = getChoiceShortcuts(questionContext, activeEl)[Number(e.key) - 1];
+                    if (choice?.target.isConnected) {
+                        e.preventDefault();
+                        choice.target.click();
+                        return;
                     }
-                    this.trace('choice-no-target', { key: e.key, optionCount: sortedOptions.length });
+                    this.trace('choice-no-target', { key: e.key });
                 }
                 }, true);
             }
@@ -2911,6 +3543,9 @@
         function setupCopyProblemHandler() {
             const BUTTON_ID = 'znx-copy-problem-btn';
             const OPTION_CONTENT_SELECTOR = '._1k3mGSmTcEeUJoNkx42TGU';
+            const STEM_CONTENT_SELECTOR = '._2oaHGiIP00g_4hrsNR2dgf';
+            const PROBLEM_FIGURE_SELECTOR = 'img._3EMvmkiprk0UoW2U8dG3fS';
+            const SOLUTION_FIGURE_SELECTOR = 'img._3LMsr70yfivIOpoSftZdZM, img._1XNy9q34kL_KYN7_z2MPmp';
             let isCapsuleExpanded = false;
             let capsuleTimer = null;
 
@@ -3041,11 +3676,22 @@
                 return sources;
             };
 
+            const withSiblingFigures = (content, figureSelector) => {
+                const group = document.createElement('div');
+                const siblings = content.parentElement ? Array.from(content.parentElement.children) : [content];
+                siblings.forEach(node => {
+                    if (node === content || (node.matches(figureSelector) && node.getAttribute('src')?.trim())) {
+                        group.appendChild(node.cloneNode(true));
+                    }
+                });
+                return group;
+            };
+
             const getTrainingOptionContent = (label) => {
-                // 正文与选中/判题状态图标并列，只把正文交给内容转换器。
                 const content = label.querySelector(OPTION_CONTENT_SELECTOR);
                 if (!content) throw new Error('未找到选项正文');
-                return content;
+                // 站点在正文旁渲染可选配图，无 src 的并列 img 是正常占位。
+                return withSiblingFigures(content, PROBLEM_FIGURE_SELECTOR);
             };
 
             const extractPureProblemMarkdown = (problemContainerEl) => {
@@ -3055,14 +3701,16 @@
                     return '';
                 }
 
-                // 题干正文与收藏等控件并列，优先在正文内提取公式和题图。
-                const stemEl = problemContainerEl.querySelector('._2oaHGiIP00g_4hrsNR2dgf') ||
+                // 题干正文与配图并列，只组合正向识别的题图，不收集收藏等控件。
+                const stemEl = problemContainerEl.querySelector(STEM_CONTENT_SELECTOR) ||
                                problemContainerEl.querySelector('div[name="ProblemItemElement"]') ||
                                problemContainerEl.querySelector('div[class*="_3saCwwTEZwjVS61OHwIkcP"]') ||
                                problemContainerEl.querySelector('div[class*="ProblemItem"]');
 
                 const trainingOptions = { training: true, mathJaxTex: readMathJaxTex() };
-                const stemText = extractContentMarkdown(stemEl || problemContainerEl, trainingOptions);
+                const stemContent = stemEl?.matches(STEM_CONTENT_SELECTOR)
+                    ? withSiblingFigures(stemEl, PROBLEM_FIGURE_SELECTOR) : stemEl || problemContainerEl;
+                const stemText = extractContentMarkdown(stemContent, trainingOptions);
 
                 // 2. 正向靶向定位【选择题选项 DOM】按物理 Y 轴位置升序排列
                 const choiceLetters = ['A', 'B', 'C', 'D', 'E'];
@@ -3190,7 +3838,7 @@
                     (display || visual || math).replaceWith(document.createTextNode(markdown));
                 });
                 clone.querySelectorAll('img').forEach(image => {
-                    const source = image.getAttribute('src');
+                    const source = image.getAttribute('src')?.trim();
                     if (!source) throw new Error('题图尚未加载，请稍后重试');
                     const url = new URL(source, document.baseURI);
                     if (!['https:', 'http:', 'data:'].includes(url.protocol) || (url.protocol === 'data:' && !url.href.startsWith('data:image/'))) {
@@ -3268,7 +3916,7 @@
                         }
                         try {
                             const questionText = extractContentMarkdown(question);
-                            const solutionText = extractContentMarkdown(solution);
+                            const solutionText = extractContentMarkdown(withSiblingFigures(solution, SOLUTION_FIGURE_SELECTOR));
                             if (!questionText || !solutionText) {
                                 showToast('题目或解析内容为空，请等待加载完成', true);
                                 return;
