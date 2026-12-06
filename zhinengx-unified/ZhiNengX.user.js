@@ -1485,7 +1485,7 @@
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.13', modifiedAt: '2026-12-06 16:23:25' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.14', modifiedAt: '2026-12-06 16:35:57' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -2495,10 +2495,12 @@
         }
 
         function loadConfettiScript() {
-            if (window.confetti || document.getElementById('confetti-script')) return;
+            if (!ZNX_SETTINGS.showConfetti || typeof window.confetti === 'function' ||
+                document.getElementById('confetti-script')) return;
             const s = document.createElement('script');
             s.id = 'confetti-script';
             s.src = 'https://cdn.jsdelivr.net/npm/canvas-confetti@1.5.1/dist/confetti.browser.min.js';
+            s.addEventListener('error', () => s.remove(), { once: true });
             document.head.appendChild(s);
         }
 
@@ -2506,9 +2508,13 @@
 
         document.addEventListener('click', (e) => {
             if (!e.isTrusted) return;
+            const { playSound, showConfetti } = ZNX_SETTINGS;
+            if (!playSound && !showConfetti) return;
             const btn = e.target.closest('button') || e.target.closest('.MuiButtonBase-root') || e.target.closest('.btn');
             if (!btn) return;
-            try { playPopSound(); } catch(err) {}
+            if (playSound) {
+                try { playPopSound(); } catch(err) {}
+            }
 
             const text = (btn.innerText || btn.textContent || '').trim();
             const isSuccessAction = successKeywords.some(kw => text.includes(kw));
@@ -2523,8 +2529,10 @@
                 (pageText.includes('答案正确') || !!document.getElementById('FootcontentYes')));
 
             if (isSuccessBtn) {
-                try { playSuccessSound(); } catch(err) {}
-                if (typeof window.confetti !== 'function') return;
+                if (playSound) {
+                    try { playSuccessSound(); } catch(err) {}
+                }
+                if (!showConfetti || typeof window.confetti !== 'function') return;
                 const rect = btn.getBoundingClientRect();
                 window.confetti({
                     particleCount: 150, spread: 80,
@@ -2619,6 +2627,8 @@
         const ZNX_SETTINGS = {
             showWaifu: true,
             showWallpaper: true,
+            showConfetti: true,
+            playSound: true,
 
             load() {
                 try {
@@ -2627,6 +2637,8 @@
                         const data = JSON.parse(raw);
                         if (typeof data.showWaifu === 'boolean') this.showWaifu = data.showWaifu;
                         if (typeof data.showWallpaper === 'boolean') this.showWallpaper = data.showWallpaper;
+                        if (typeof data.showConfetti === 'boolean') this.showConfetti = data.showConfetti;
+                        if (typeof data.playSound === 'boolean') this.playSound = data.playSound;
                     }
                 } catch (e) {}
             },
@@ -2635,7 +2647,9 @@
                 try {
                     localStorage.setItem('znx_beautifier_settings', JSON.stringify({
                         showWaifu: this.showWaifu,
-                        showWallpaper: this.showWallpaper
+                        showWallpaper: this.showWallpaper,
+                        showConfetti: this.showConfetti,
+                        playSound: this.playSound
                     }));
                 } catch (e) {}
             },
@@ -4479,10 +4493,11 @@
 
             const beautifyBtn = document.createElement('button');
             beautifyBtn.className = mainNavTab.className.replace('Mui-selected', '').trim();
-            beautifyBtn.tabIndex = -1;
+            beautifyBtn.tabIndex = 0;
             beautifyBtn.type = 'button';
             beautifyBtn.role = 'tab';
             beautifyBtn.setAttribute('aria-selected', 'false');
+            beautifyBtn.setAttribute('aria-haspopup', 'dialog');
             beautifyBtn.id = 'modulePageTabs美化';
 
             const mainWrapper = mainNavTab.querySelector('.MuiTab-wrapper');
@@ -4505,68 +4520,169 @@
             beautifyBtn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                showSettingsModal();
+                showSettingsModal(beautifyBtn);
             });
 
             tabContainer.appendChild(beautifyBtn);
         }
 
-        function showSettingsModal() {
-            let modal = document.getElementById('znx-settings-modal');
-            if (modal) modal.remove();
+        function injectSettingsStyles() {
+            if (document.getElementById('znx-settings-style')) return;
+            const style = document.createElement('style');
+            style.id = 'znx-settings-style';
+            style.textContent = `
+                #znx-settings-modal {
+                    --znx-settings-surface: #f1f3f6;
+                    --znx-settings-group: #fff;
+                    --znx-settings-ink: #1b2029;
+                    --znx-settings-muted: #525d6e;
+                    --znx-settings-line: #dfe4eb;
+                    --znx-settings-off: #697485;
+                    --znx-settings-on: #167d58;
+                    --znx-settings-focus: #265fc6;
+                    box-sizing: border-box;
+                    width: min(392px, calc(100% - 32px));
+                    max-width: none;
+                    max-height: calc(100% - 32px);
+                    max-height: calc(100dvh - 32px);
+                    margin: auto;
+                    padding: 0;
+                    border: 1px solid var(--znx-settings-line);
+                    border-radius: 24px;
+                    overflow: auto;
+                    overscroll-behavior: contain;
+                    background: var(--znx-settings-surface);
+                    color: var(--znx-settings-ink);
+                    box-shadow: 0 20px 72px rgba(16, 24, 40, .25);
+                    font: 400 16px/1.35 system-ui, sans-serif;
+                    color-scheme: light;
+                }
+                html:is([data-darkreader-scheme], .darkreader, :has(meta[name="darkreader-theme"])) #znx-settings-modal {
+                    --znx-settings-surface: #1a2029;
+                    --znx-settings-group: #272f3b;
+                    --znx-settings-ink: #f4f7fb;
+                    --znx-settings-muted: #b5bfcd;
+                    --znx-settings-line: #414b5b;
+                    --znx-settings-off: #717d90;
+                    --znx-settings-on: #16855b;
+                    --znx-settings-focus: #9cc1ff;
+                    color-scheme: dark;
+                }
+                #znx-settings-modal::backdrop { background: rgba(16, 22, 33, .52); }
+                #znx-settings-modal .znx-settings-panel { padding: clamp(16px, 5vw, 24px); }
+                #znx-settings-modal header {
+                    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+                }
+                #znx-settings-modal h2 { margin: 0; color: inherit; font: 700 24px/1.25 system-ui, sans-serif; }
+                #znx-settings-close-btn {
+                    flex: none; min-height: 36px; padding: 6px 13px;
+                    border: 1px solid var(--znx-settings-line); border-radius: 99px;
+                    background: var(--znx-settings-group); color: var(--znx-settings-ink);
+                    font: 600 14px/1.25 system-ui, sans-serif; cursor: pointer;
+                }
+                #znx-settings-modal fieldset { min-inline-size: 0; margin: 18px 0 0; padding: 0; border: 0; }
+                #znx-settings-modal legend {
+                    margin-bottom: 6px; padding: 0 12px;
+                    color: var(--znx-settings-muted); font-size: 13px; font-weight: 600;
+                }
+                #znx-settings-modal .znx-settings-group {
+                    border: 1px solid var(--znx-settings-line); border-radius: 15px;
+                    background: var(--znx-settings-group);
+                }
+                #znx-settings-modal .znx-settings-row {
+                    box-sizing: border-box; display: flex; align-items: center;
+                    justify-content: space-between; gap: 10px; min-height: 48px;
+                    margin: 0; padding: 8px 12px; color: inherit;
+                    font-weight: 500; cursor: pointer;
+                }
+                #znx-settings-modal .znx-settings-row + .znx-settings-row {
+                    border-block-start: 1px solid var(--znx-settings-line);
+                }
+                #znx-settings-modal input[role="switch"] {
+                    appearance: none; box-sizing: border-box; display: grid; align-items: center;
+                    flex: none; inline-size: 47px; block-size: 27px; margin: 0; padding: 3px; border: 0;
+                    border-radius: 99px; background: var(--znx-settings-off); cursor: pointer;
+                }
+                #znx-settings-modal input[role="switch"]:checked { background: var(--znx-settings-on); }
+                #znx-settings-modal input[role="switch"]::before {
+                    content: ""; inline-size: 21px; block-size: 21px; border-radius: 50%;
+                    background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .24);
+                }
+                #znx-settings-modal input[role="switch"]:checked::before { transform: translateX(20px); }
+                #znx-settings-modal :is(button, input):focus-visible {
+                    outline: 2px solid var(--znx-settings-focus); outline-offset: 3px;
+                }
+                @media (forced-colors: active) {
+                    #znx-settings-modal input[role="switch"] { appearance: auto; display: inline-block; }
+                    #znx-settings-modal input[role="switch"]::before { content: none; }
+                }
+            `;
+            document.head.append(style);
+        }
 
-            const isDark = isDarkModeActive();
-            modal = document.createElement('div');
+        function showSettingsModal(trigger) {
+            if (document.getElementById('znx-settings-modal')) return;
+            injectSettingsStyles();
+            const groups = [
+                { title: '外观', rows: [
+                    { id: 'wallpaper', label: '壁纸', key: 'showWallpaper', apply: () => ZNX_SETTINGS.applyWallpaper() },
+                    { id: 'waifu', label: '看板娘', key: 'showWaifu', apply: () => ZNX_SETTINGS.applyWaifu() }
+                ] },
+                { title: '反馈', rows: [
+                    { id: 'confetti', label: '彩带特效', key: 'showConfetti', apply: loadConfettiScript },
+                    { id: 'sound', label: '操作音效', key: 'playSound' }
+                ] }
+            ];
+            const modal = document.createElement('dialog');
             modal.id = 'znx-settings-modal';
-
-            const maskBg = isDark ? 'rgba(15, 23, 42, 0.65)' : 'rgba(15, 23, 42, 0.35)';
-            const cardBg = isDark
-                ? 'linear-gradient(135deg, rgba(15, 23, 42, 0.9) 0%, rgba(30, 41, 59, 0.8) 100%)'
-                : 'linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(240, 244, 248, 0.8) 100%)';
-            const cardBorder = isDark ? 'rgba(56, 189, 248, 0.35)' : 'rgba(255, 255, 255, 0.6)';
-            const titleColor = isDark ? '#38bdf8' : '#0f172a';
-            const textColor = isDark ? '#f8fafc' : '#0f172a';
-
-            modal.style.cssText = `position:fixed;top:0;left:0;width:100vw;height:100vh;background:${maskBg};backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);z-index:999999;display:flex;align-items:center;justify-content:center;padding:20px;`;
-
+            modal.setAttribute('aria-labelledby', 'znx-settings-title');
             modal.innerHTML = `
-                <div style="background:${cardBg};backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:1px solid ${cardBorder};border-radius:20px;padding:24px;width:100%;max-width:380px;color:${textColor};box-shadow:0 24px 48px rgba(0,0,0,0.25);">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;">
-                        <h3 style="margin:0;font-size:16px;font-weight:800;color:${titleColor};display:flex;align-items:center;gap:8px;">🎨 美化功能控制面板</h3>
-                        <button id="znx-settings-close-btn" style="background:rgba(255,255,255,0.15);border:1px solid rgba(255,255,255,0.2);border-radius:50%;width:28px;height:28px;color:${titleColor};font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;">✕</button>
-                    </div>
-                    <div style="display:flex;flex-direction:column;gap:14px;">
-                        <label style="display:flex;align-items:center;justify-content:space-between;font-size:14px;font-weight:700;cursor:pointer;">
-                            <span>🌸 Live2D 看板娘</span>
-                            <input type="checkbox" id="znx-toggle-waifu" ${ZNX_SETTINGS.showWaifu ? 'checked' : ''} style="width:18px;height:18px;cursor:pointer;">
-                        </label>
-                        <label style="display:flex;align-items:center;justify-content:space-between;font-size:14px;font-weight:700;cursor:pointer;">
-                            <span>🖼️ ACG 动漫背景壁纸</span>
-                            <input type="checkbox" id="znx-toggle-wallpaper" ${ZNX_SETTINGS.showWallpaper ? 'checked' : ''} style="width:18px;height:18px;cursor:pointer;">
-                        </label>
-                    </div>
+                <div class="znx-settings-panel">
+                    <header>
+                        <h2 id="znx-settings-title">美化设置</h2>
+                        <button type="button" id="znx-settings-close-btn" autofocus>关闭</button>
+                    </header>
+                    ${groups.map(({ title, rows }) => `
+                        <fieldset>
+                            <legend>${title}</legend>
+                            <div class="znx-settings-group">
+                                ${rows.map(({ id, label, key }) => `
+                                    <label class="znx-settings-row">
+                                        <span>${label}</span>
+                                        <input type="checkbox" role="switch" id="znx-toggle-${id}"
+                                            ${ZNX_SETTINGS[key] ? 'checked' : ''}>
+                                    </label>
+                                `).join('')}
+                            </div>
+                        </fieldset>
+                    `).join('')}
                 </div>
             `;
-
-            document.body.appendChild(modal);
-
-            modal.querySelector('#znx-settings-close-btn').onclick = () => modal.remove();
-            modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
-
-            const waifuCb = modal.querySelector('#znx-toggle-waifu');
-            const wallpaperCb = modal.querySelector('#znx-toggle-wallpaper');
-
-            waifuCb.onchange = () => {
-                ZNX_SETTINGS.showWaifu = waifuCb.checked;
-                ZNX_SETTINGS.save();
-                ZNX_SETTINGS.applyWaifu();
+            for (const { id, key, apply } of groups.flatMap(group => group.rows)) {
+                modal.querySelector('#znx-toggle-' + id).addEventListener('change', event => {
+                    ZNX_SETTINGS[key] = event.target.checked;
+                    ZNX_SETTINGS.save();
+                    apply?.();
+                });
+            }
+            modal.querySelector('#znx-settings-close-btn').addEventListener('click', () => modal.close());
+            const isBackdrop = event => {
+                if (event.target !== modal) return false;
+                const { left, right, top, bottom } = modal.getBoundingClientRect();
+                return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
             };
-
-            wallpaperCb.onchange = () => {
-                ZNX_SETTINGS.showWallpaper = wallpaperCb.checked;
-                ZNX_SETTINGS.save();
-                ZNX_SETTINGS.applyWallpaper();
-            };
+            let pressedBackdrop = false;
+            modal.addEventListener('pointerdown', event => { pressedBackdrop = isBackdrop(event); });
+            modal.addEventListener('click', event => {
+                if (pressedBackdrop && isBackdrop(event)) modal.close();
+                pressedBackdrop = false;
+            });
+            modal.addEventListener('close', () => {
+                modal.remove();
+                if (trigger.isConnected) trigger.focus({ preventScroll: true });
+            }, { once: true });
+            document.body.append(modal);
+            modal.showModal();
         }
 
         // ==========================================

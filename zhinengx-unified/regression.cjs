@@ -213,10 +213,8 @@ async function run(browser, variant) {
     await page.waitForFunction(()=>!!document.querySelector('#live2d-fa-css, #live2d-widget-script'));
     await pet.uncheck();
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('znx_beautifier_settings')).showWaifu),false);
-    await page.evaluate(()=>{
-        const modal=document.getElementById('znx-toggle-waifu').closest('div[id*="modal"]');
-        if(modal) modal.remove();
-    });
+    await page.locator('#znx-settings-close-btn').click();
+    await page.locator('#znx-settings-modal').waitFor({state:'detached'});
     console.log(variant,'pet control, resource request and persisted setting OK');
     const card = page.locator('#znx-time-manager');
     const pos = () => page.evaluate(() => JSON.parse(localStorage.getItem('znx_countdown_card_pos')));
@@ -386,6 +384,155 @@ async function run(browser, variant) {
 }
 const chartStub = 'window.chartData={};window.chartOptions={};window.echarts={getInstanceByDom:()=>null,init:el=>({getWidth:()=>el.clientWidth,getHeight:()=>el.clientHeight,setOption:opt=>{const id=el.dataset.znxProgressPlot||el.id;chartData[id]=opt.series;chartOptions[id]=opt},dispose(){}})};';
 
+async function verifyBeautifySettings(browser) {
+    const page = await browser.newPage({viewport:{width:320,height:480}});
+    page.setDefaultTimeout(6000);
+    let requests = 0;
+    let downloadGate;
+    await page.route('**/*', async route => {
+        const url = route.request().url();
+        if (url.includes('/canvas-confetti@')) {
+            requests++;
+            if (downloadGate) await downloadGate;
+            return route.fulfill({
+                contentType:'text/javascript',
+                body:'window.confetti = () => { window.feedbackProbe.confettiCalls++; };'
+            });
+        }
+        if (url === origin + '/') {
+            return route.fulfill({contentType:'text/html;charset=utf-8', body:html +
+                '<button id="feedback-normal">普通操作</button><button id="feedback-success">我做对了</button>' +
+                '<span id="feedback-error" hidden>答案错误</span>'});
+        }
+        return route.abort();
+    });
+    function seedFeedbackFixture() {
+        const storageKey = 'znx_beautifier_settings';
+        if (!localStorage.getItem(storageKey)) {
+            localStorage.setItem(storageKey, '{"showWaifu":false,"showWallpaper":false}');
+        }
+        window.feedbackProbe = { contexts:0, sounds:[], confettiCalls:0 };
+        const ignore = () => {};
+        window.AudioContext = class {
+            constructor() {
+                this.currentTime = 0;
+                this.destination = {};
+                this.state = 'running';
+                window.feedbackProbe.contexts++;
+            }
+            createOscillator() {
+                return {
+                    frequency:{ setValueAtTime:ignore, exponentialRampToValueAtTime:ignore },
+                    connect:ignore, start:ignore, stop:time => window.feedbackProbe.sounds.push(time)
+                };
+            }
+            createGain() {
+                return { gain:{ setValueAtTime:ignore, exponentialRampToValueAtTime:ignore, linearRampToValueAtTime:ignore }, connect:ignore };
+            }
+        };
+    }
+    await page.addInitScript({content:`(${seedFeedbackFixture})();\n${unified}`});
+
+    const trigger = page.locator('#modulePageTabs美化');
+    const dialog = page.getByRole('dialog', {name:'美化设置'});
+    const close = dialog.getByRole('button', {name:'关闭',exact:true});
+    const wallpaper = dialog.getByRole('switch', {name:'壁纸'});
+    const waifu = dialog.getByRole('switch', {name:'看板娘'});
+    const confetti = dialog.getByRole('switch', {name:'彩带特效'});
+    const audio = dialog.getByRole('switch', {name:'操作音效'});
+    const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('znx_beautifier_settings')));
+    const feedback = () => page.evaluate(() => window.feedbackProbe);
+    const expectClosed = async () => {
+        await dialog.waitFor({state:'detached'});
+        assert.equal(await trigger.evaluate(button => button === document.activeElement),true);
+    };
+    const success = page.locator('#feedback-success');
+    const normal = page.locator('#feedback-normal');
+    const errorState = hidden => page.locator('#feedback-error').evaluate((node, value) => { node.hidden = value; }, hidden);
+    let releaseDownload;
+    try {
+        await page.goto(origin);
+        await page.waitForFunction(() => typeof window.confetti === 'function');
+        assert.equal(requests,1,'existing settings default to enabled feedback');
+        await trigger.focus();
+        await page.keyboard.press('Enter');
+        await dialog.waitFor();
+        assert.equal(await close.evaluate(button => button === document.activeElement),true);
+        await page.keyboard.press('Tab');
+        assert.equal(await wallpaper.evaluate(input => input === document.activeElement),true);
+        assert.equal(await dialog.getByRole('group',{name:'外观'}).getByRole('switch').count(),2);
+        assert.equal(await dialog.getByRole('group',{name:'反馈'}).getByRole('switch').count(),2);
+        assert.equal(await wallpaper.isChecked(),false);
+        assert.equal(await waifu.isChecked(),false);
+        assert.equal(await confetti.isChecked(),true);
+        assert.equal(await audio.isChecked(),true);
+        const bounds = await dialog.boundingBox();
+        assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320 && bounds.y >= 0 && bounds.y + bounds.height <= 480);
+        const color = () => dialog.evaluate(element => getComputedStyle(element).backgroundColor);
+        assert.equal(await color(),'rgb(241, 243, 246)');
+        await page.evaluate(() => document.documentElement.setAttribute('data-darkreader-scheme','dark'));
+        assert.equal(await color(),'rgb(26, 32, 41)');
+        await page.mouse.click(bounds.x + 3, bounds.y + 3);
+        await dialog.locator('.znx-settings-panel').click({position:{x:100,y:8}});
+        assert.equal(await dialog.isVisible(),true,'panel padding must not act as the backdrop');
+        await wallpaper.check();
+        assert.match(await page.locator('#znx-anime-bg').evaluate(el => el.style.backgroundImage),/t\.alcy\.cc/);
+        await wallpaper.uncheck();
+        await confetti.uncheck();
+        await audio.focus();
+        await page.keyboard.press('Space');
+        assert.deepEqual(await state(),{showWaifu:false,showWallpaper:false,showConfetti:false,playSound:false});
+        await page.keyboard.press('Escape');
+        await expectClosed();
+        await trigger.click();
+        await page.mouse.click(2,2);
+        await expectClosed();
+
+        await page.setViewportSize({width:1024,height:720});
+        await page.reload();
+        await page.waitForFunction(() => document.getElementById('znx-anime-bg')?.style.display === 'none');
+        assert.equal(requests,1,'disabled confetti must not request the CDN on reload');
+        assert.equal(await page.locator('#confetti-script').count(),0);
+        await success.click();
+        assert.deepEqual(await feedback(),{contexts:0,sounds:[],confettiCalls:0});
+        await trigger.click();
+        assert.equal(await confetti.isChecked(),false);
+        assert.equal(await audio.isChecked(),false);
+        downloadGate = new Promise(resolve => { releaseDownload = resolve; });
+        const download = page.waitForRequest(request => request.url().includes('/canvas-confetti@'));
+        await confetti.check();
+        await download;
+        await confetti.uncheck();
+        await confetti.check();
+        releaseDownload();
+        await page.waitForFunction(() => typeof window.confetti === 'function');
+        assert.equal(requests,2,'re-enabling while the script is loading must reuse the request');
+        await close.click();
+        await expectClosed();
+        await normal.click();
+        await errorState(false);
+        await success.click();
+        assert.deepEqual(await feedback(),{contexts:0,sounds:[],confettiCalls:0});
+        await errorState(true);
+        await success.click();
+        assert.deepEqual(await feedback(),{contexts:0,sounds:[],confettiCalls:1});
+
+        await trigger.click();
+        await confetti.uncheck();
+        await audio.check();
+        await page.keyboard.press('Escape');
+        await expectClosed();
+        await normal.click();
+        await success.click();
+        assert.deepEqual(await feedback(),{contexts:1,sounds:[.1,.1,.5],confettiCalls:1});
+        assert.deepEqual(await state(),{showWaifu:false,showWallpaper:false,showConfetti:false,playSound:true});
+        console.log('Beautify settings migration, narrow/dark dialog, native focus, independent effects and single CDN request OK');
+    } finally {
+        releaseDownload?.();
+        await page.close();
+    }
+}
+
 async function verifyStartupAndChartRetry(browser) {
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
@@ -397,6 +544,8 @@ async function verifyStartupAndChartRetry(browser) {
         const url = route.request().url();
         if (url.includes('/echarts@')) {
             pending.push(route);
+        } else if (url.includes('/canvas-confetti@')) {
+            await route.fulfill({contentType:'text/javascript', body:'window.confetti = () => {};'});
         } else if (url === origin + '/') {
             await route.fulfill({contentType:'text/html;charset=utf-8', body:
                 '<script>fetch("/getUserProfileDiagramLast").then(response => response.json()).then(data => {' +
@@ -769,6 +918,7 @@ async function verifyDashboardSubjectRefresh(browser) {
     const browser=await chromium.launch({ channel:process.env.CHROME_CHANNEL||'chrome',headless:true });
     try {
         await require('./training-interaction-regression.cjs').verifyTrainingInteractions(browser);
+        await verifyBeautifySettings(browser);
         await verifyStartupAndChartRetry(browser);
         await verifyDashboardSubjectRefresh(browser);
         await verifyVersionBadge(browser);
