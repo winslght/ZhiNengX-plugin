@@ -1485,7 +1485,7 @@
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.11', modifiedAt: '2026-12-06 15:52:59' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.12', modifiedAt: '2026-12-06 16:11:16' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -3192,6 +3192,8 @@
         }
 
         const submittedQuestions = new WeakMap();
+        let solutionOpener = null;
+        let solutionEnterHandoff = null;
 
         function matchesQuestionStep(button, step) {
             return step.ids.has(button.id) || step.labels.has(getActionLabel(button));
@@ -3231,6 +3233,34 @@
             return null;
         }
 
+        function trackSolutionClick(event) {
+            const button = event.target instanceof Element && event.target.closest(DIALOG_BUTTON_SELECTOR);
+            if (!button) return;
+            if (solutionOpener && (button.id === 'closeSolutionModalIcon' || hasCloseLabel(getActionLabel(button)))) {
+                solutionOpener = null;
+            }
+            if (!button.matches('button#solutionButton') || !isAvailableAction(button) || getOpenDialogs().length) return;
+
+            solutionOpener = null;
+            const panels = getEnterQuestionPanels();
+            if (panels.length !== 1) return;
+            const [panel] = panels;
+            const scopes = getQuestionActionScopes(panel, panels);
+            if (!panel.contains(button) && !scopes.some(scope => scope.contains(button))) return;
+            const advance = findQuestionStepAction(panel, scopes);
+            if (!advance || !/^(?:继续|下一题|下一步)$/.test(getActionLabel(advance))) return;
+            solutionOpener = { button, panel, advance, url: location.href };
+        }
+
+        function getSolutionDismissHandoff(action, dialogs) {
+            if (!solutionOpener || !dialogs.length || !hasCloseLabel(getActionLabel(action))) return null;
+            const dialog = getForegroundDialog(dialogs);
+            if (!dialog?.contains(action)) return null;
+            const solution = dialog.querySelector('#solution');
+            if (!isVisibleElement(solution) || solution.closest(INACTIVE_SCOPE_SELECTOR)) return null;
+            return solutionOpener;
+        }
+
         function hasNativeEnterTarget(active) {
             return !!active && (active.isContentEditable || active.matches(
                 'button, input, textarea, select, a[href], summary, [role="button"], [role="link"], [role="textbox"], ' +
@@ -3261,7 +3291,12 @@
             if (nativeFocus) {
                 const answerShortcut = answerField && (active.tagName === 'INPUT' || event.shiftKey);
                 const choiceFocus = focusIsScoped && active.matches(CHOICE_INPUT_SELECTOR);
-                if (!answerShortcut && !choiceFocus) return null;
+                if (!answerShortcut && !choiceFocus) {
+                    const handoff = solutionEnterHandoff;
+                    if (handoff?.button !== active || handoff.panel !== panel || handoff.url !== location.href) return null;
+                    const action = findQuestionStepAction(panel, scopes);
+                    return action === handoff.advance && getUncoveredControlRect(action) ? action : null;
+                }
             }
             return findQuestionStepAction(panel, scopes);
         }
@@ -3423,6 +3458,7 @@
                 document.addEventListener(event, schedule, true);
             }
             syncDesktop();
+            return schedule;
         }
 
         const KeyboardManager = {
@@ -3460,7 +3496,9 @@
                 e.preventDefault();
                 e.stopImmediatePropagation();
                 this.trace('enter-target-found', { buttonId: action.id, buttonText: getActionLabel(action) });
+                const handoff = getSolutionDismissHandoff(action, dialogs);
                 action.click();
+                solutionEnterHandoff = handoff;
             },
 
             trace(stage, details = {}) {
@@ -3485,14 +3523,25 @@
                 }
                 this.isBound = true;
                 this.trace('listener-registering', { target: 'window', capture: true });
-                setupKeyboardHints();
+                const scheduleHints = setupKeyboardHints();
+                const clearSolutionHandoff = () => {
+                    if (!solutionEnterHandoff) return;
+                    solutionEnterHandoff = null;
+                    scheduleHints();
+                };
 
                 window.addEventListener('keyup', e => {
                     if (e.key === 'Enter' || e.keyCode === 13) this.resetEnter();
                 }, true);
                 window.addEventListener('blur', () => this.resetEnter());
                 window.addEventListener('click', rememberQuestionSubmission, true);
+                window.addEventListener('click', event => {
+                    clearSolutionHandoff();
+                    trackSolutionClick(event);
+                }, true);
+                window.addEventListener('pointerdown', clearSolutionHandoff, true);
                 window.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter' && e.keyCode !== 13) clearSolutionHandoff();
                 const isDiagnosticKey = e.key === 'Enter' || /^[1-5]$/.test(e.key);
                 if (isDiagnosticKey) this.trace('keydown-received', {
                     key: e.key,

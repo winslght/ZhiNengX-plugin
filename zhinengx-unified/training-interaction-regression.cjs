@@ -263,6 +263,7 @@ async function verifyTrainingInteractions(browser) {
         await page.locator('#review-shell button').evaluate(button => { button.textContent='其他操作'; refreshTrainingStyles(); });
         assert.equal(await page.locator('[data-znx-review-test-shell], [data-znx-review-test-card], [data-znx-review-test-actions]').count(),0);
         await verifyQuestionEnter(page);
+        await verifySolutionEnterHandoff(page);
         await verifyEnterFlowAndHints(browser);
         await verifyHomeEnter(browser);
         console.log('Dialog close → next → submit, inline Enter/home entry, glass option hints/mobile hide, repeat/focus OK');
@@ -335,6 +336,71 @@ async function verifyQuestionEnter(page) {
     await page.locator('#answer').focus();
     await page.keyboard.press('Enter');
     assert.deepEqual((await hits()).slice(-2),['native','form'],'focused standard form uses native implicit submit once');
+}
+
+async function verifySolutionEnterHandoff(page) {
+    await page.goto('about:blank');
+    await page.setContent(`<div id="root"><div class="jumbotron">
+        <div name="ProblemItemElement">题目</div>
+        <button id="solutionButton" type="button">查看题解</button>
+        <button id="continueButton" type="button">继续</button>
+    </div></div>`);
+    await page.evaluate(() => {
+        const root = document.getElementById('root');
+        const opener = document.getElementById('solutionButton');
+        window.solutionActions = [];
+        document.getElementById('continueButton').onclick = () => solutionActions.push('continue');
+        opener.onclick = () => {
+            solutionActions.push('open');
+            const dialog = document.createElement('section');
+            dialog.setAttribute('role', 'dialog');
+            dialog.style.cssText = 'position:fixed;inset:25px;background:white';
+            dialog.innerHTML = `
+                <h2 tabindex="-1">题目解析</h2>
+                <div id="solution">解析</div>
+                <footer>
+                    <button type="button" id="closeSolutionModalButton">我是猜对的</button>
+                    <button type="button" id="closeSolutionModalButton">关闭</button>
+                </footer>`;
+            dialog.querySelector('footer button:first-child').onclick = () => solutionActions.push('guess');
+            dialog.querySelector('footer button:last-child').onclick = () => {
+                solutionActions.push('close');
+                dialog.remove();
+                root.removeAttribute('aria-hidden');
+                opener.focus();
+            };
+            root.setAttribute('aria-hidden', 'true');
+            document.body.append(dialog);
+            dialog.querySelector('h2').focus();
+        };
+    });
+    await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+    const actions = () => page.evaluate(() => [...solutionActions]);
+    const opener = page.locator('#solutionButton');
+    await opener.click();
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    assert.deepEqual(await actions(), ['open','close'], 'one physical Enter closes only the explicit solution action');
+    assert.equal(await opener.evaluate(button => button === document.activeElement), true);
+    await page.locator('#continueButton[data-znx-enter-hint]').waitFor();
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await actions(), ['open','close','continue'], 'the next Enter advances instead of reopening the solution');
+
+    await opener.click();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await opener.evaluate(button => button === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    assert.deepEqual((await actions()).slice(-3), ['open','close','open'], 'intentional Tab focus restores the native opener');
+
+    await page.keyboard.press('Enter');
+    await page.locator('#continueButton').evaluate(button => { button.disabled = true; });
+    await page.locator('#continueButton[data-znx-enter-hint]').waitFor({state:'detached'});
+    await page.keyboard.press('Enter');
+    assert.equal((await actions()).filter(action => action === 'continue').length, 1,
+        'handoff must not activate a disabled continuation');
 }
 
 async function verifyEnterFlowAndHints(browser) {
