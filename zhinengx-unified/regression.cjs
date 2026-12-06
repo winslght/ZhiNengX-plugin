@@ -390,6 +390,7 @@ async function verifyStartupAndChartRetry(browser) {
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
     const pending = [];
+    let profileRequests = 0;
     let releaseInitialImage;
     const initialImage = new Promise(resolve => { releaseInitialImage = resolve; });
     await page.route('**/*', async route => {
@@ -398,19 +399,52 @@ async function verifyStartupAndChartRetry(browser) {
             pending.push(route);
         } else if (url === origin + '/') {
             await route.fulfill({contentType:'text/html;charset=utf-8', body:
-                '<script>fetch("/getUserProfileDiagramLast")</script><img src="/initial-image.png">' + html});
+                '<script>fetch("/getUserProfileDiagramLast").then(response => response.json()).then(data => {' +
+                'window.siteReceivedProgress = Boolean(data.status);' +
+                '})</script><img src="/initial-image.png">' +
+                html.replace('</button></div></div>', '</button>' +
+                    '<button id="modulePageTabs训练" aria-selected="true">训练</button></div>' +
+                    '<div id="bottomButton"><div class="MuiButtonGroup-root"><button disabled>继续测试</button></div></div></div>')});
         } else if (url === origin + '/initial-image.png') {
             releaseInitialImage(route);
         } else if (url === origin + '/getUserProfileDiagramLast') {
+            profileRequests++;
             await route.fulfill({json:profile});
         } else {
             await route.abort();
         }
     });
+    await page.addInitScript(() => {
+        const nativeClone = Response.prototype.clone;
+        Response.prototype.clone = function () {
+            const copy = nativeClone.call(this);
+            if (this.url.endsWith('/getUserProfileDiagramLast')) {
+                const ready = new Promise(resolve => { window.releaseProgressClone = resolve; });
+                const read = copy.json.bind(copy);
+                copy.json = async () => {
+                    await ready;
+                    return read();
+                };
+            }
+            return copy;
+        };
+    });
     await page.addInitScript({content:unified});
     await page.goto(origin, {waitUntil:'domcontentloaded'});
     const initialImageRoute = await initialImage;
+    await page.waitForFunction(() => window.siteReceivedProgress && window.releaseProgressClone);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('znx-exporter-session')), null,
+        'the host must receive and read its response while capture is still blocked');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: { writeText: async report => { window.capturedReport = report; } }
+    }));
+    const exportReport = page.locator('#modulePageTabs导出');
+    await exportReport.click();
+    assert.equal(await exportReport.isDisabled(), true);
+    await page.evaluate(() => window.releaseProgressClone());
     await page.waitForFunction(()=>!!sessionStorage.getItem('znx-exporter-session'));
+    await page.waitForFunction(() => window.capturedReport?.includes('导出报告'));
+    assert.equal(profileRequests, 1, 'the report must reuse the pending captured response');
     const charts = page.locator('#modulePageTabs图表');
     await charts.waitFor();
     assert.equal(await page.locator('#znx-anime-bg').evaluate(el => getComputedStyle(el).backgroundImage), 'none');
@@ -419,6 +453,19 @@ async function verifyStartupAndChartRetry(browser) {
     await page.waitForLoadState('load');
     await page.waitForFunction(() => document.querySelector('#confetti-script') &&
         getComputedStyle(document.querySelector('#znx-anime-bg')).backgroundImage.includes('t.alcy.cc'));
+    assert.equal(await page.locator('#live2d-fa-css, #live2d-widget-script').count(), 0);
+    const trainingEntry = page.getByRole('button', {name:'继续测试'});
+    await trainingEntry.evaluate(async button => {
+        const cover = document.createElement('div');
+        cover.id = 'test-training-cover';
+        cover.style.cssText = 'position:fixed;inset:0;z-index:99999';
+        document.body.append(cover);
+        button.disabled = false;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    assert.equal(await page.locator('#live2d-fa-css, #live2d-widget-script').count(), 0,
+        'a covered training button must not start the widget');
+    await page.locator('#test-training-cover').evaluate(cover => cover.remove());
     await page.locator('#live2d-fa-css').waitFor({state:'attached'});
     assert.equal(await page.locator('#echarts-lib').count(), 0);
     assert.equal(pending.length, 0, 'homepage must not request ECharts');
@@ -468,7 +515,14 @@ async function verifyStartupAndChartRetry(browser) {
     assert.equal(await page.locator('#other-time.znx-topbar-timer').count(), 0);
     await page.locator('#timer-test-question').evaluate(el => el.remove());
     await page.locator('#top-timer.znx-topbar-timer').waitFor({state:'detached'});
-    console.log('Deferred decorations, on-demand chart retry, stable countdown nodes and scoped timer warning OK');
+
+    await page.route(origin + '/module?tab=history', route => route.fulfill({
+        contentType:'text/html;charset=utf-8',
+        body:html.replace('id="modulePageTabs历史"', 'id="modulePageTabs历史" aria-selected="true"')
+    }));
+    await page.goto(origin + '/module?tab=history');
+    await page.locator('#live2d-widget-script').waitFor({state:'attached'});
+    console.log('Unblocked website response, gated Live2D, on-demand chart retry and scoped countdowns OK');
     await page.close();
 }
 async function verifyMigration(browser) {
@@ -539,6 +593,7 @@ async function verifyMigration(browser) {
         }
     }
     async function xhrUpdate(day,key,periods) {
+        const priorSnapshot = await page.evaluate(() => sessionStorage.getItem('znx-exporter-session'));
         date=[2026,10,day];
         payload=response(key,[.5],.25);
         payload.status.progress_report_info.period_to_progress_change_info=periods;
@@ -551,6 +606,7 @@ async function verifyMigration(browser) {
                 x.send();
             });
         },date);
+        await page.waitForFunction(previous => sessionStorage.getItem('znx-exporter-session') !== previous, priorSnapshot);
         return (await snapshot()).data.status.progress_report_info.period_to_progress_change_info;
     }
     payload.status.progress_report_info.period_to_progress_change_info={

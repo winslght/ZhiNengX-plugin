@@ -107,8 +107,10 @@
 
         const CACHE_KEY = 'znx-exporter-session';
         const REFRESH_KEY = 'znx-dashboard-subject-refresh';
+        const PROGRESS_TIMEOUT = 10000;
         const PAGE_LOAD = performance.timeOrigin;
         let progressSnapshot = null;
+        let pendingProgress = Promise.resolve();
         const observedThisPage = new Set();
 
         // 跨科目导出顺序与网页「分类进度」的章节顺序一致
@@ -553,56 +555,102 @@
             }, 6500);
         }
 
-        // ==========================================
-        // 拦截 1：挂载 window.XMLHttpRequest
-        // ==========================================
+        function isProgressRequest(input) {
+            const url = typeof input === 'string' ? input : input?.url || input?.href;
+            return typeof url === 'string' &&
+                /^(?:[^?#]*\/)?getUserProfile(?:Diagram(?:Last)?)?\/?(?:[?#]|$)/.test(url);
+        }
+
+        function queueProgressCapture(read, background = true) {
+            const deadline = Date.now() + PROGRESS_TIMEOUT;
+            const capture = pendingProgress.then(async () => {
+                if (Date.now() >= deadline) return null;
+                if (background) {
+                    await new Promise(resolve => {
+                        if (win.requestIdleCallback) win.requestIdleCallback(resolve, { timeout: 1000 });
+                        else win.setTimeout(resolve, 0);
+                    });
+                }
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) return null;
+                let timer;
+                try {
+                    const timeout = new Promise(resolve => { timer = win.setTimeout(resolve, remaining); });
+                    const data = await Promise.race([read(), timeout]);
+                    return data ? { data, snapshot: captureProgress(data) } : null;
+                } finally {
+                    win.clearTimeout(timer);
+                }
+            }).catch(() => null);
+            pendingProgress = capture;
+            return capture;
+        }
+
+        function waitForProgress(task, signal) {
+            if (signal.aborted) return Promise.resolve(null);
+            return new Promise(resolve => {
+                const finish = value => {
+                    signal.removeEventListener('abort', abort);
+                    resolve(value);
+                };
+                const abort = () => finish(null);
+                signal.addEventListener('abort', abort, { once: true });
+                task.then(finish);
+            });
+        }
+
+        // Collect only progress responses, after native request handlers have run.
         try {
             const XHR = win.XMLHttpRequest.prototype;
             const originalOpen = XHR.open;
             const originalSend = XHR.send;
+            const progressRequests = new WeakSet();
 
             XHR.open = function(method, url) {
-                this._url = String(url);
-                return originalOpen.apply(this, arguments);
+                const result = originalOpen.apply(this, arguments);
+                if (isProgressRequest(url)) progressRequests.add(this);
+                else progressRequests.delete(this);
+                return result;
             };
 
-            XHR.send = function(body) {
-                this.addEventListener('load', function() {
-                    if (this._url && (this._url.includes('getUserProfileDiagramLast') || this._url.includes('getUserProfile'))) {
-                        try {
-                            const parsed = JSON.parse(this.responseText);
-                            captureProgress(parsed);
-                        } catch (e) {}
-                    }
-                });
-                return originalSend.apply(this, arguments);
+            XHR.send = function() {
+                if (!progressRequests.has(this)) return originalSend.apply(this, arguments);
+                const collect = () => {
+                    if (!this.status) return;
+                    try {
+                        const text = this.responseText;
+                        queueProgressCapture(() => JSON.parse(text));
+                    } catch {}
+                };
+                this.addEventListener('loadend', collect, { once: true });
+                try {
+                    return originalSend.apply(this, arguments);
+                } catch (error) {
+                    this.removeEventListener('loadend', collect);
+                    throw error;
+                }
             };
         } catch (e) {}
 
-        // ==========================================
-        // 拦截 2：挂载 window.fetch
-        // ==========================================
+        // Clone before handing the original body to the host, without delaying its promise.
         const originalFetch = win.fetch;
         try {
-            win.fetch = async function(...args) {
-                const response = await originalFetch.apply(this, args);
-                const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url ? args[0].url : '');
-
-                if (url.includes('getUserProfileDiagramLast') || url.includes('getUserProfile')) {
-                    try {
+            win.fetch = function(...args) {
+                const request = originalFetch.apply(this, args);
+                if (isProgressRequest(args[0])) {
+                    request.then(response => {
                         const clone = response.clone();
-                        const parsed = await clone.json();
-                        captureProgress(parsed);
-                    } catch (err) {}
+                        queueProgressCapture(() => clone.json());
+                    }).catch(() => {});
                 }
-                return response;
+                return request;
             };
         } catch (e) {}
 
         // ==========================================
         // 主动接口请求机制
         // ==========================================
-        async function fetchFullJsonActively(accept, signal) {
+        async function fetchFullJsonActively(accept, signal = AbortSignal.timeout(PROGRESS_TIMEOUT)) {
             const candidateUrls = [
                 '/getUserProfileDiagramLast',
                 '/getUserProfile',
@@ -619,8 +667,8 @@
                 try {
                     const res = await originalFetch.call(win, url, { credentials: 'include', signal });
                     if (res.ok) {
-                        const data = await res.json();
-                        const snapshot = captureProgress(data);
+                        const capture = queueProgressCapture(() => signal.aborted ? null : res.json(), false);
+                        const { data, snapshot } = await waitForProgress(capture, signal) || {};
                         if (snapshot && (!accept || accept(snapshot, data))) return snapshot;
                     }
                 } catch (e) {}
@@ -893,12 +941,14 @@
         }
 
         async function collectDashboardSubject(subject, account, afterNavigation = false) {
+            const signal = AbortSignal.timeout(PROGRESS_TIMEOUT);
+            await waitForProgress(pendingProgress, signal);
             const acceptedAccount = snapshot => !!snapshot && (!account || snapshot.account === account);
             const receivedOnPage = () => acceptedAccount(progressSnapshot) && observedThisPage.has(subject.id);
             let acquired = afterNavigation && receivedOnPage();
             if (!acquired) {
                 const response = await fetchFullJsonActively((snapshot, data) => acceptedAccount(snapshot) &&
-                    getObservedSubjects(data.status || {}).includes(subject), AbortSignal.timeout(10000));
+                    getObservedSubjects(data.status || {}).includes(subject), signal);
                 acquired = !!response || (afterNavigation && receivedOnPage());
             }
             finishDashboardRefresh(acquired ? subject.name + '数据已刷新。' :
@@ -1317,7 +1367,9 @@
                     try {
                         textSpan.innerText = '生成中...';
 
-                        const snapshot = progressSnapshot || await fetchFullJsonActively();
+                        const signal = AbortSignal.timeout(PROGRESS_TIMEOUT);
+                        await waitForProgress(pendingProgress, signal);
+                        const snapshot = progressSnapshot || await fetchFullJsonActively(undefined, signal);
                         if (!snapshot) {
                             showCopyNotice('尚未获取进度数据。请确认已登录，再刷新网页。', true);
                             return;
@@ -1408,8 +1460,10 @@
                         return;
                     }
                     createDashboardModal();
+                    const signal = AbortSignal.timeout(PROGRESS_TIMEOUT);
+                    await waitForProgress(pendingProgress, signal);
                     if (!progressSnapshot && !refreshingSubject) {
-                        await fetchFullJsonActively(() => true, AbortSignal.timeout(10000));
+                        await fetchFullJsonActively(() => true, signal);
                     }
                 });
 
@@ -1431,7 +1485,7 @@
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.10', modifiedAt: '2026-12-06 15:00:50' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.11', modifiedAt: '2026-12-06 15:52:59' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -2561,6 +2615,7 @@
         // 6.6 美化功能开关控制面板状态管理器 (Task 5)
         // ==========================================
         let waifuSettingsApplied = false;
+        let stopWaifuStartup = null;
         const ZNX_SETTINGS = {
             showWaifu: true,
             showWallpaper: true,
@@ -2595,6 +2650,7 @@
 
             applyWaifu() {
                 waifuSettingsApplied = true;
+                stopWaifuStartup?.();
                 const toggle = document.getElementById('waifu-toggle');
                 if (toggle) toggle.remove();
 
@@ -3077,8 +3133,12 @@
                 footerButton === competingActions[0] && plainFooterButton ? icons[0] : null;
         }
 
+        function isHomeTrainingRoute() {
+            return /^\/(?:module\/?)?$/.test(location.pathname);
+        }
+
         function findHomeTrainingAction() {
-            if (!/^\/(?:module\/?)?$/.test(location.pathname)) return null;
+            if (!isHomeTrainingRoute()) return null;
             const tab = document.querySelector('#root #modulePageTabs训练[aria-selected="true"]');
             if (!isAvailableAction(tab)) return null;
             const entryLabel = /^(?:下一个突破口|(?:开始|进入|继续)(?:专项)?(?:训练|测试|刷题|做题))$/;
@@ -4483,6 +4543,44 @@
         // ==========================================
         // 启动
         // ==========================================
+        function startWaifuWhenTrainingIsReady() {
+            if (waifuSettingsApplied) return;
+            const isWaitingForTraining = () => isHomeTrainingRoute() &&
+                !document.querySelector('#root :is(#modulePageTabs进度, #modulePageTabs历史)[aria-selected="true"]');
+            if (!isWaitingForTraining()) {
+                ZNX_SETTINGS.applyWaifu();
+                return;
+            }
+
+            let frame = null;
+            let task = null;
+            const scheduleCheck = () => {
+                if (frame !== null || task !== null) return;
+                frame = requestAnimationFrame(() => {
+                    frame = null;
+                    task = setTimeout(() => {
+                        task = null;
+                        if (!isWaitingForTraining() || findHomeTrainingAction()) ZNX_SETTINGS.applyWaifu();
+                    }, 0);
+                });
+            };
+            const observer = new MutationObserver(scheduleCheck);
+            observer.observe(document.body, {
+                childList: true, characterData: true, subtree: true, attributes: true,
+                attributeFilter: ['disabled', 'aria-disabled', 'aria-hidden', 'aria-selected', 'hidden', 'inert', 'class', 'style']
+            });
+            const readinessEvents = ['resize', 'scroll', 'popstate', 'transitionend', 'animationend'];
+            readinessEvents.forEach(event => window.addEventListener(event, scheduleCheck, { capture: true, passive: true }));
+            stopWaifuStartup = () => {
+                observer.disconnect();
+                readinessEvents.forEach(event => window.removeEventListener(event, scheduleCheck, true));
+                if (frame !== null) cancelAnimationFrame(frame);
+                if (task !== null) clearTimeout(task);
+                stopWaifuStartup = null;
+            };
+            scheduleCheck();
+        }
+
         function init() {
             ZNX_SETTINGS.load();
             injectAnimeGlassTheme();
@@ -4491,7 +4589,7 @@
             const loadDecorations = () => requestAnimationFrame(() => setTimeout(() => {
                 ZNX_SETTINGS.applyWallpaper();
                 loadConfettiScript();
-                if (!waifuSettingsApplied) ZNX_SETTINGS.applyWaifu();
+                startWaifuWhenTrainingIsReady();
             }, 0));
             if (document.readyState === 'complete') loadDecorations();
             else window.addEventListener('load', loadDecorations, { once: true });
