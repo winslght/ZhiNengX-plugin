@@ -386,17 +386,21 @@ async function run(browser, variant) {
 }
 const chartStub = 'window.chartData={};window.chartOptions={};window.echarts={getInstanceByDom:()=>null,init:el=>({getWidth:()=>el.clientWidth,getHeight:()=>el.clientHeight,setOption:opt=>{const id=el.dataset.znxProgressPlot||el.id;chartData[id]=opt.series;chartOptions[id]=opt},dispose(){}})};';
 
-async function verifyChartRetry(browser) {
+async function verifyStartupAndChartRetry(browser) {
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
     const pending = [];
+    let releaseInitialImage;
+    const initialImage = new Promise(resolve => { releaseInitialImage = resolve; });
     await page.route('**/*', async route => {
         const url = route.request().url();
         if (url.includes('/echarts@')) {
             pending.push(route);
         } else if (url === origin + '/') {
             await route.fulfill({contentType:'text/html;charset=utf-8', body:
-                '<script>fetch("/getUserProfileDiagramLast")</script>' + html});
+                '<script>fetch("/getUserProfileDiagramLast")</script><img src="/initial-image.png">' + html});
+        } else if (url === origin + '/initial-image.png') {
+            releaseInitialImage(route);
         } else if (url === origin + '/getUserProfileDiagramLast') {
             await route.fulfill({json:profile});
         } else {
@@ -404,31 +408,67 @@ async function verifyChartRetry(browser) {
         }
     });
     await page.addInitScript({content:unified});
-    const firstRequest = page.waitForEvent('request', r => r.url().includes('/echarts@'));
     await page.goto(origin, {waitUntil:'domcontentloaded'});
-    await firstRequest;
+    const initialImageRoute = await initialImage;
     await page.waitForFunction(()=>!!sessionStorage.getItem('znx-exporter-session'));
     const charts = page.locator('#modulePageTabs图表');
+    await charts.waitFor();
+    assert.equal(await page.locator('#znx-anime-bg').evaluate(el => getComputedStyle(el).backgroundImage), 'none');
+    assert.equal(await page.locator('#confetti-script, #live2d-fa-css, #live2d-widget-script').count(), 0);
+    await initialImageRoute.abort();
+    await page.waitForLoadState('load');
+    await page.waitForFunction(() => document.querySelector('#confetti-script') &&
+        getComputedStyle(document.querySelector('#znx-anime-bg')).backgroundImage.includes('t.alcy.cc'));
+    await page.locator('#live2d-fa-css').waitFor({state:'attached'});
+    assert.equal(await page.locator('#echarts-lib').count(), 0);
+    assert.equal(pending.length, 0, 'homepage must not request ECharts');
+    const firstRequest = page.waitForEvent('request', r => r.url().includes('/echarts@'));
     await charts.click();
-    const failure = page.waitForEvent('dialog');
+    await firstRequest;
+    assert.match(await charts.textContent(), /图表加载中/);
     await pending[0].abort();
-    const notice = await failure;
-    assert.match(notice.message(), /加载失败/);
-    await notice.dismiss();
+    await charts.getByText('重试图表').waitFor();
     assert.equal(await page.locator('#echarts-lib').count(),0);
     const retry = page.waitForEvent('request', r => r.url().includes('/echarts@'));
     await charts.click();
     await retry;
     await charts.click();
     assert.equal(pending.length,2);
+    await page.locator('.MuiTabs-flexContainer').evaluate(tabList => {
+        const replacement = tabList.cloneNode(false);
+        replacement.append(tabList.querySelector('#modulePageTabs历史').cloneNode(true));
+        tabList.replaceWith(replacement);
+    });
     await pending[1].fulfill({contentType:'text/javascript',body:chartStub});
+    await page.waitForFunction(() => !!window.echarts);
+    assert.equal(await page.locator('#znx-dashboard-modal').count(), 0, 'a detached tab must not open the dashboard');
+    await charts.click();
     await page.locator('#znx-dashboard-modal').waitFor();
     await page.waitForFunction(()=>window.chartData?.today);
     await page.getByRole('button',{name:/关闭大屏/}).click();
     await charts.click();
     await page.locator('#znx-dashboard-modal').waitFor();
     assert.equal(pending.length,2);
-    console.log('Chart preload failure, concurrent retry, reopen: 2 requests OK');
+    await page.getByRole('button',{name:/关闭大屏/}).click();
+
+    const seconds = await page.locator('#znx-time-manager [data-znx-countdown-value]').nth(2).elementHandle();
+    const firstValue = await seconds.textContent();
+    await page.waitForFunction(({node, firstValue}) => node.isConnected && node.textContent !== firstValue,
+        {node:seconds, firstValue});
+
+    await page.locator('#root').evaluate(root => root.insertAdjacentHTML('afterbegin',
+        '<header class="MuiAppBar-root"><span id="top-timer">3:00</span></header><span id="other-time">2:59</span>'));
+    assert.equal(await page.locator('.znx-topbar-timer').count(), 0, 'homepage timers are not scanned');
+    await page.locator('#root').evaluate(root => root.insertAdjacentHTML('beforeend',
+        '<section id="timer-test-question" class="jumbotron"><input type="text"></section>'));
+    await page.locator('#top-timer.znx-topbar-timer').waitFor();
+    assert.equal(await page.locator('.znx-timer-warning-glow').count(), 0);
+    await page.locator('#top-timer').evaluate(el => { el.firstChild.data = '2:59'; });
+    await page.locator('#top-timer.znx-timer-warning-glow').waitFor();
+    assert.equal(await page.locator('#other-time.znx-topbar-timer').count(), 0);
+    await page.locator('#timer-test-question').evaluate(el => el.remove());
+    await page.locator('#top-timer.znx-topbar-timer').waitFor({state:'detached'});
+    console.log('Deferred decorations, on-demand chart retry, stable countdown nodes and scoped timer warning OK');
     await page.close();
 }
 async function verifyMigration(browser) {
@@ -673,7 +713,7 @@ async function verifyDashboardSubjectRefresh(browser) {
     const browser=await chromium.launch({ channel:process.env.CHROME_CHANNEL||'chrome',headless:true });
     try {
         await require('./training-interaction-regression.cjs').verifyTrainingInteractions(browser);
-        await verifyChartRetry(browser);
+        await verifyStartupAndChartRetry(browser);
         await verifyDashboardSubjectRefresh(browser);
         await verifyVersionBadge(browser);
         await verifyMigration(browser);

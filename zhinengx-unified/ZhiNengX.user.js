@@ -793,8 +793,7 @@
         // ==========================================
         // ECharts 与大屏 UI
         // ==========================================
-        // A pending promise is shared by preloading and chart clicks. Keep a
-        // successful load, but discard a failed attempt so the next click retries.
+        // Share the request between chart clicks and a resumed subject refresh.
         let echartsLoad = null;
         function loadECharts() {
             if (echartsLoad) return echartsLoad;
@@ -975,6 +974,10 @@
             refreshingSubject = subject;
             dashboardRefreshMessage = '正在获取' + subject.name + '数据…';
             createDashboardModal();
+            loadECharts().then(loaded => {
+                if (loaded) scheduleDashboardRender();
+                else showCopyNotice('图表加载失败，点击「数据图表」可重试。', true);
+            });
             await collectDashboardSubject(subject, pending.account, true);
         }
 
@@ -1389,10 +1392,20 @@
 
                 const ripple = document.createElement('span'); ripple.className = 'MuiTouchRipple-root';
                 chartBtn.appendChild(wrapper); chartBtn.appendChild(ripple);
+                const label = wrapper.querySelector('#chartTabText');
+                label.setAttribute('aria-live', 'polite');
 
                 chartBtn.addEventListener('click', async () => {
-                    if (!await loadECharts()) {
-                        alert('图表库 ECharts 加载失败，请再次点击数据图表重试。'); return;
+                    if (chartBtn.hasAttribute('aria-busy')) return;
+                    chartBtn.setAttribute('aria-busy', 'true');
+                    label.textContent = '图表加载中…';
+                    const loaded = await loadECharts();
+                    if (!chartBtn.isConnected) return;
+                    chartBtn.removeAttribute('aria-busy');
+                    label.textContent = loaded ? '数据图表' : '重试图表';
+                    if (!loaded) {
+                        showCopyNotice('图表加载失败，点击「重试图表」再试。', true);
+                        return;
                     }
                     createDashboardModal();
                     if (!progressSnapshot && !refreshingSubject) {
@@ -1413,16 +1426,12 @@
         onDomReady(() => {
             observer.observe(document.body, { childList: true, subtree: true });
             injectTabs();
-            const chartsReady = loadECharts();
-            chartsReady.then(() => {
-                if (document.getElementById('znx-dashboard-modal')?.style.display === 'block') renderCharts();
-            });
             resumeDashboardRefresh();
         });
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.9', modifiedAt: '2026-11-29 17:04:36' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.10', modifiedAt: '2026-12-06 15:00:50' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -2107,7 +2116,7 @@
         function injectAnimeGlassTheme() {
             const bg = document.createElement('div');
             bg.id = 'znx-anime-bg';
-            bg.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:-999;pointer-events:none;background:url("https://t.alcy.cc/ycy") center center/cover no-repeat fixed;';
+            bg.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:-999;pointer-events:none;background:center center/cover no-repeat fixed;';
 
             const overlay = document.createElement('div');
             overlay.id = 'znx-anime-overlay';
@@ -2288,6 +2297,9 @@
             document.body.appendChild(widget);
 
             const targetDate = new Date('2026-12-19T00:00:00').getTime();
+            let countdownValues;
+            let countdownBars;
+            let countdownDark;
 
             function renderWidget() {
                 const isDark = isDarkModeActive();
@@ -2307,7 +2319,7 @@
                 const daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
 
                 const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
-                const todayMs = endOfDay - now;
+                const todayMs = Math.max(0, endOfDay - now);
                 const h = Math.floor(todayMs / (1000 * 60 * 60)).toString().padStart(2, '0');
                 const m = Math.floor((todayMs / (1000 * 60)) % 60).toString().padStart(2, '0');
                 const s = Math.floor((todayMs / 1000) % 60).toString().padStart(2, '0');
@@ -2327,7 +2339,26 @@
                 const weekDays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
                 const todayDateStr = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 ${weekDays[now.getDay()]}`;
 
-                // 应用经典全量毛玻璃卡片材质
+                if (countdownDark !== isDark) {
+                    countdownDark = isDark;
+                    mountCountdownContent(isDark);
+                }
+                const values = [
+                    String(Math.max(daysLeft, 0)), todayDateStr, `${h}时 ${m}分 ${s}秒`,
+                    `${weekExactDays} 天`, `${monthExactDays} 天`
+                ];
+                values.forEach((value, index) => {
+                    const text = countdownValues[index];
+                    if (text.data !== value) text.data = value;
+                });
+                [todayRemainingRatio, weekRemainingRatio, monthRemainingRatio].forEach((ratio, index) => {
+                    const bar = countdownBars[index];
+                    const width = ratio.toFixed(1) + '%';
+                    if (bar.style.width !== width) bar.style.width = width;
+                });
+            }
+
+            function mountCountdownContent(isDark) {
                 widget.style.padding = '20px';
                 widget.style.borderRadius = '20px';
                 widget.style.background = isDark
@@ -2342,28 +2373,30 @@
                     ? '0 12px 36px rgba(0, 0, 0, 0.45)'
                     : '0 12px 36px rgba(0, 0, 0, 0.12)';
 
-                const bar = (label, value, ratio, color) => `
+                const bar = (label, color) => `
                     <div style="margin-top:14px">
                         <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:4px;color:${isDark ? '#e2e8f0' : '#334155'}">
                             <span>${label}</span>
-                            <span style="color:${color};font-weight:800;">${value}</span>
+                            <span data-znx-countdown-value style="color:${color};font-weight:800;"> </span>
                         </div>
                         <div style="width:100%;height:8px;background:rgba(0,0,0,0.12);border-radius:4px;overflow:hidden">
-                            <div style="width:${ratio.toFixed(1)}%;height:100%;background:${color};transition:width 1s"></div>
+                            <div data-znx-countdown-bar style="height:100%;background:${color};transition:width 1s"></div>
                         </div>
                     </div>`;
 
                 widget.innerHTML = `
                     <div style="text-align:left">
                         <h3 style="margin:0;font-size:16px;color:${isDark ? '#38bdf8' : '#1e3a8a'};font-weight:900;display:flex;align-items:center;gap:4px;">🔥 27考研倒计时</h3>
-                        <div style="font-size:36px;font-weight:900;color:#e11d48;line-height:1.1;margin-top:2px;text-shadow:0 2px 8px rgba(225,29,72,0.15)">${daysLeft > 0 ? daysLeft : 0} <span style="font-size:15px;color:${isDark ? '#94a3b8' : '#64748b'};font-weight:700">天</span></div>
+                        <div style="font-size:36px;font-weight:900;color:#e11d48;line-height:1.1;margin-top:2px;text-shadow:0 2px 8px rgba(225,29,72,0.15)"><span data-znx-countdown-value> </span> <span style="font-size:15px;color:${isDark ? '#94a3b8' : '#64748b'};font-weight:700">天</span></div>
                     </div>
-                    <div style="font-size:12px;color:${isDark ? '#cbd5e1' : '#475569'};font-weight:700;margin-top:6px;margin-bottom:8px;">📅 ${todayDateStr}</div>
+                    <div style="font-size:12px;color:${isDark ? '#cbd5e1' : '#475569'};font-weight:700;margin-top:6px;margin-bottom:8px;">📅 <span data-znx-countdown-value> </span></div>
                     <hr style="border:none;border-top:1px dashed ${isDark ? 'rgba(255,255,255,0.15)' : 'rgba(0,0,0,0.15)'};margin:10px 0">
-                    ${bar('今日剩余', h+'时 '+m+'分 '+s+'秒', todayRemainingRatio, '#3b82f6')}
-                    ${bar('本周剩余', weekExactDays+' 天', weekRemainingRatio, '#10b981')}
-                    ${bar('本月剩余', monthExactDays+' 天', monthRemainingRatio, '#8b5cf6')}
+                    ${bar('今日剩余', '#3b82f6')}
+                    ${bar('本周剩余', '#10b981')}
+                    ${bar('本月剩余', '#8b5cf6')}
                 `;
+                countdownValues = Array.from(widget.querySelectorAll('[data-znx-countdown-value]'), element => element.firstChild);
+                countdownBars = Array.from(widget.querySelectorAll('[data-znx-countdown-bar]'));
             }
 
             renderWidget();
@@ -2424,16 +2457,20 @@
             try { playPopSound(); } catch(err) {}
 
             const text = (btn.innerText || btn.textContent || '').trim();
+            const isSuccessAction = successKeywords.some(kw => text.includes(kw));
+            const isNextAction = text === '继续' || text.includes('下一题');
+            if (!isSuccessAction && !isNextAction) return;
             const pageText = document.body.innerText || '';
 
             // 【坚决禁止做错/超时撒花】如果页面处于“答案错误”、“超时”、“做不出来”或按钮是“再试一次”，绝对不撒花！
             if (pageText.includes('答案错误') || pageText.includes('再试一次') || pageText.includes('超时') || pageText.includes('做不出来') || text.includes('再试一次')) return;
 
-            const isSuccessBtn = successKeywords.some(kw => text.includes(kw)) ||
-                ((text === '继续' || text.includes('下一题')) && (pageText.includes('答案正确') || !!document.getElementById('FootcontentYes')));
+            const isSuccessBtn = isSuccessAction || (isNextAction &&
+                (pageText.includes('答案正确') || !!document.getElementById('FootcontentYes')));
 
-            if (isSuccessBtn && window.confetti) {
+            if (isSuccessBtn) {
                 try { playSuccessSound(); } catch(err) {}
+                if (typeof window.confetti !== 'function') return;
                 const rect = btn.getBoundingClientRect();
                 window.confetti({
                     particleCount: 150, spread: 80,
@@ -2523,6 +2560,7 @@
         // ==========================================
         // 6.6 美化功能开关控制面板状态管理器 (Task 5)
         // ==========================================
+        let waifuSettingsApplied = false;
         const ZNX_SETTINGS = {
             showWaifu: true,
             showWallpaper: true,
@@ -2547,12 +2585,16 @@
                 } catch (e) {}
             },
 
-            apply() {
+            applyWallpaper() {
                 const bg = document.getElementById('znx-anime-bg');
                 if (bg) {
                     bg.style.display = this.showWallpaper ? 'block' : 'none';
+                    bg.style.backgroundImage = this.showWallpaper ? 'url("https://t.alcy.cc/ycy")' : 'none';
                 }
+            },
 
+            applyWaifu() {
+                waifuSettingsApplied = true;
                 const toggle = document.getElementById('waifu-toggle');
                 if (toggle) toggle.remove();
 
@@ -2769,7 +2811,7 @@
                     console.log('[ZhiNengX Live2D] 🖱️ 用户点击了看板娘原生关闭按键 (✕)，已自动同步控制面板状态并清理挂件');
                     ZNX_SETTINGS.showWaifu = false;
                     ZNX_SETTINGS.save();
-                    ZNX_SETTINGS.apply();
+                    ZNX_SETTINGS.applyWaifu();
                     const toggle = document.getElementById('waifu-toggle');
                     if (toggle) toggle.remove();
                     return;
@@ -3460,8 +3502,11 @@
         // 9. 做题模式感应器
         // ==========================================
         function setupQuestionModeObserver() {
+            const syncTopBarTimer = setupTopBarTimerEnhancer();
             const checkMode = () => {
-                document.documentElement.classList.toggle('znx-doing-questions', !!findQuestionInteractionContext());
+                const isDoing = !!findQuestionInteractionContext();
+                document.documentElement.classList.toggle('znx-doing-questions', isDoing);
+                syncTopBarTimer(isDoing);
             };
             new MutationObserver(checkMode).observe(document.body, { childList: true, subtree: true });
             checkMode();
@@ -4393,13 +4438,13 @@
             waifuCb.onchange = () => {
                 ZNX_SETTINGS.showWaifu = waifuCb.checked;
                 ZNX_SETTINGS.save();
-                ZNX_SETTINGS.apply();
+                ZNX_SETTINGS.applyWaifu();
             };
 
             wallpaperCb.onchange = () => {
                 ZNX_SETTINGS.showWallpaper = wallpaperCb.checked;
                 ZNX_SETTINGS.save();
-                ZNX_SETTINGS.apply();
+                ZNX_SETTINGS.applyWallpaper();
             };
         }
 
@@ -4407,37 +4452,32 @@
         // 11. 做题顶栏单题计时器醒目高亮与 3 分钟动态霓虹发光预警 (Task 7)
         // ==========================================
         function setupTopBarTimerEnhancer() {
-            const checkTimer = () => {
-                // 在全页面范围内扫描形如 "7:06" / "01:45" 的时间数字节点 (全域防漏)
-                const candidateEls = Array.from(document.querySelectorAll('body *')).filter(el => {
-                    if (el.children.length > 1) return false;
-                    const txt = (el.textContent || el.innerText || '').trim();
-                    return /^\d{1,2}:\d{2}$/.test(txt);
-                });
-
-                candidateEls.forEach(timerEl => {
-                    // 顶部 250px 范围内的节点才是顶栏倒计时，防止误伤做题卡片内部节点
-                    const rect = timerEl.getBoundingClientRect();
-                    if (rect.top > 250) return;
-
-                    timerEl.classList.add('znx-topbar-timer');
-
-                    const txt = (timerEl.textContent || timerEl.innerText || '').trim();
-                    const parts = txt.split(':');
-                    if (parts.length === 2) {
-                        const totalSec = parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
-                        // 倒计时剩余时间少于 3 分钟 (180 秒) 自动触发平稳常亮式边缘红光高亮预警
-                        if (totalSec < 180) {
-                            timerEl.classList.add('znx-timer-warning-glow');
-                        } else {
-                            timerEl.classList.remove('znx-timer-warning-glow');
-                        }
-                    }
-                });
+            let topBar = null;
+            let marked = new Set();
+            const updateTimers = () => {
+                const timers = new Set();
+                for (const element of topBar?.querySelectorAll('*') || []) {
+                    if (element.firstElementChild) continue;
+                    const match = /^(\d{1,2}):([0-5]\d)$/.exec(element.textContent.trim());
+                    if (!match || !element.getClientRects().length) continue;
+                    timers.add(element);
+                    element.classList.add('znx-topbar-timer');
+                    element.classList.toggle('znx-timer-warning-glow', Number(match[1]) * 60 + Number(match[2]) < 180);
+                }
+                for (const element of marked) {
+                    if (!timers.has(element)) element.classList.remove('znx-topbar-timer', 'znx-timer-warning-glow');
+                }
+                marked = timers;
             };
-
-            setInterval(checkTimer, 500);
-            checkTimer();
+            const observer = new MutationObserver(updateTimers);
+            return isDoing => {
+                const nextBar = isDoing ? document.querySelector('#root .MuiAppBar-root, #root header') : null;
+                if (nextBar === topBar) return;
+                observer.disconnect();
+                topBar = nextBar;
+                if (topBar) observer.observe(topBar, { childList: true, subtree: true, characterData: true });
+                updateTimers();
+            };
         }
 
         // ==========================================
@@ -4446,16 +4486,21 @@
         function init() {
             ZNX_SETTINGS.load();
             injectAnimeGlassTheme();
-            ZNX_SETTINGS.apply();
+            setupWaifuNativeCloseSync();
+            if (!ZNX_SETTINGS.showWaifu) ZNX_SETTINGS.applyWaifu();
+            const loadDecorations = () => requestAnimationFrame(() => setTimeout(() => {
+                ZNX_SETTINGS.applyWallpaper();
+                loadConfettiScript();
+                if (!waifuSettingsApplied) ZNX_SETTINGS.applyWaifu();
+            }, 0));
+            if (document.readyState === 'complete') loadDecorations();
+            else window.addEventListener('load', loadDecorations, { once: true });
             injectMainTabButton();
             injectTimeManager();
-            loadConfettiScript();
-            injectLive2D();
             setupKeyboardShortcutsHandler();
             setupQuestionModeObserver();
             setupJumbotronFeedbackObserver();
             setupCopyProblemHandler();
-            setupTopBarTimerEnhancer();
             if (localDev) injectDevVersionBadge(localDev);
         }
 
