@@ -1485,7 +1485,7 @@
     }
 
     function mountBeautifier() {
-        const DEV_BUILD = { version: '10.0.0-dev.4.12', modifiedAt: '2026-12-06 16:11:16' };
+        const DEV_BUILD = { version: '10.0.0-dev.4.13', modifiedAt: '2026-12-06 16:23:25' };
         const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
         const localDev = /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '') ? DEV_BUILD : null;
         const version = localDev?.version || installedScript?.version;
@@ -3096,6 +3096,11 @@
                 iconBounds.right <= bounds.right + 8;
         }
 
+        function isQuestionSolutionDialog(dialog) {
+            const solution = dialog?.querySelector('#solution');
+            return isVisibleElement(solution) && !solution.closest(INACTIVE_SCOPE_SELECTOR);
+        }
+
         function findDialogDismissAction(dialog) {
             if (dialog.closest('[role="alertdialog"]') ||
                 Array.from(dialog.querySelectorAll('form, input:not([type="hidden"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [contenteditable="true"]'))
@@ -3108,8 +3113,7 @@
                 hasDecisionLabel(button.textContent.trim()))) return null;
             const buttons = visibleButtons.filter(isAvailableAction);
             const explicit = buttons.filter(button => hasCloseLabel(getActionLabel(button)));
-            const solution = dialog.querySelector('#solution');
-            if (explicit.length === 1 && isVisibleElement(solution) && !solution.closest(INACTIVE_SCOPE_SELECTOR)) return explicit[0];
+            if (explicit.length === 1 && isQuestionSolutionDialog(dialog)) return explicit[0];
             const dismiss = explicit.length ? explicit : buttons.filter(button => {
                 const label = getActionLabel(button);
                 return !label && button.matches('[data-dismiss="modal"], [data-bs-dismiss="modal"]');
@@ -3255,9 +3259,7 @@
         function getSolutionDismissHandoff(action, dialogs) {
             if (!solutionOpener || !dialogs.length || !hasCloseLabel(getActionLabel(action))) return null;
             const dialog = getForegroundDialog(dialogs);
-            if (!dialog?.contains(action)) return null;
-            const solution = dialog.querySelector('#solution');
-            if (!isVisibleElement(solution) || solution.closest(INACTIVE_SCOPE_SELECTOR)) return null;
+            if (!dialog?.contains(action) || !isQuestionSolutionDialog(dialog)) return null;
             return solutionOpener;
         }
 
@@ -3299,6 +3301,16 @@
                 }
             }
             return findQuestionStepAction(panel, scopes);
+        }
+
+        function resolveEnterHintAction(dialogs) {
+            const action = resolveEnterAction({}, dialogs);
+            if (action || !dialogs.length) return action;
+            const active = document.activeElement;
+            if (!active?.matches('button, input[type="button"]') || !hasCloseLabel(getActionLabel(active))) return null;
+            const dialog = getForegroundDialog(dialogs);
+            if (!isQuestionSolutionDialog(dialog) || !dialog.contains(active)) return null;
+            return findDialogDismissAction(dialog) === active ? active : null;
         }
 
         // 选项 ID 代表选项身份，数字键按用户看到的物理顺序映射。
@@ -3400,7 +3412,7 @@
                 const dialogs = getOpenDialogs();
                 const choices = dialogs.length ? [] :
                     getChoiceShortcuts(findQuestionInteractionContext(), document.activeElement);
-                const action = resolveEnterAction({}, dialogs);
+                const action = resolveEnterHintAction(dialogs);
                 moveEnterHint(getUncoveredControlRect(action) ? action : null);
                 const targets = choices.map(choice => choice?.option);
                 const next = new Set([action, ...targets].filter(Boolean));

@@ -349,6 +349,7 @@ async function verifySolutionEnterHandoff(page) {
         const root = document.getElementById('root');
         const opener = document.getElementById('solutionButton');
         window.solutionActions = [];
+        window.solutionCloseTrusted = [];
         document.getElementById('continueButton').onclick = () => solutionActions.push('continue');
         opener.onclick = () => {
             solutionActions.push('open');
@@ -358,13 +359,16 @@ async function verifySolutionEnterHandoff(page) {
             dialog.innerHTML = `
                 <h2 tabindex="-1">题目解析</h2>
                 <div id="solution">解析</div>
+                <input aria-label="备注" hidden>
                 <footer>
                     <button type="button" id="closeSolutionModalButton">我是猜对的</button>
+                    <button type="button">复制题目和解析</button>
                     <button type="button" id="closeSolutionModalButton">关闭</button>
                 </footer>`;
             dialog.querySelector('footer button:first-child').onclick = () => solutionActions.push('guess');
-            dialog.querySelector('footer button:last-child').onclick = () => {
+            dialog.querySelector('footer button:last-child').onclick = event => {
                 solutionActions.push('close');
+                solutionCloseTrusted.push(event.isTrusted);
                 dialog.remove();
                 root.removeAttribute('aria-hidden');
                 opener.focus();
@@ -377,7 +381,35 @@ async function verifySolutionEnterHandoff(page) {
     await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
     const actions = () => page.evaluate(() => [...solutionActions]);
     const opener = page.locator('#solutionButton');
+    const dialog = page.getByRole('dialog');
+    const close = dialog.getByRole('button', {name:'关闭', exact:true});
+    const closeHint = close.and(page.locator('[data-znx-enter-hint]'));
+    const noHint = () => dialog.locator('[data-znx-enter-hint]').waitFor({state:'detached', timeout:2500});
+    const hasCloseHint = async () => {
+        await closeHint.waitFor({timeout:2500});
+        assert.match(await close.evaluate(button => getComputedStyle(button, '::after').content), /\(Enter\)/);
+        assert.equal(await close.innerText(), '关闭', 'the visual hint must not change the native button label');
+    };
     await opener.click();
+    await hasCloseHint();
+    await close.focus();
+    await hasCloseHint();
+    for (const name of ['我是猜对的', '复制题目和解析']) {
+        await dialog.getByRole('button', {name, exact:true}).focus();
+        await noHint();
+        await close.focus();
+        await hasCloseHint();
+    }
+    const input = dialog.locator('input');
+    await input.evaluate(element => { element.hidden = false; element.focus(); });
+    await noHint();
+    await input.evaluate(element => { element.hidden = true; });
+    await dialog.getByRole('heading').focus();
+    await hasCloseHint();
+    await close.evaluate(button => { button.disabled = true; });
+    await noHint();
+    await close.evaluate(button => { button.disabled = false; });
+    await hasCloseHint();
     await page.keyboard.down('Enter');
     await page.keyboard.down('Enter');
     await page.keyboard.up('Enter');
@@ -401,6 +433,12 @@ async function verifySolutionEnterHandoff(page) {
     await page.keyboard.press('Enter');
     assert.equal((await actions()).filter(action => action === 'continue').length, 1,
         'handoff must not activate a disabled continuation');
+    await close.focus();
+    await hasCloseHint();
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({state:'detached'});
+    assert.equal(await page.evaluate(() => solutionCloseTrusted.at(-1)), true,
+        'focused Close must still be activated by the browser, not a synthetic click');
 }
 
 async function verifyEnterFlowAndHints(browser) {

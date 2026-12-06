@@ -1,6 +1,6 @@
 # 知能行考研数学助手 · 脚本说明
 
-入口为 `ZhiNengX.user.js`，包含训练与做题辅助、题目复盘、备考倒计时和学习分析。开发记录为 `10.0.0-dev.4.12`（底栏显示源码版本）。
+入口为 `ZhiNengX.user.js`，包含训练与做题辅助、题目复盘、备考倒计时和学习分析。开发记录为 `10.0.0-dev.4.13`（底栏显示源码版本）。
 
 在 `develop` 开发、在 `beta` 公测、在 `main` 发正式版。[快照工具](../dev_resources/snapshots/README.md)独立用于开发与验证。
 
@@ -26,6 +26,11 @@ node regression.cjs
 ```
 
 在包含基线提交 `ab81e2b` 的完整 Git 检出中，从 `zhinengx-unified` 目录执行上述命令。测试输入为仓库内的 `fixtures/choice.html`、`fixtures/blank.html`、`fixtures/profile.json` 和 `dev_resources/copy-solution-test.html`。两版读取同一组合成题卡和进度数据。Chrome 使用临时配置，页面请求由测试拦截，退出码 0 表示整套通过。
+
+## 10.0.0-dev.4.13 · 题解关闭提示
+
+- **修复**　电脑端题解的「关闭」按钮获得焦点时，仍显示 `(Enter)`，回车沿用原站的按钮行为。焦点移到其他控件或「关闭」禁用时清除该提示。
+- **已知问题**　暂无已知问题。
 
 ## 10.0.0-dev.4.12 · 关闭题解后继续
 
