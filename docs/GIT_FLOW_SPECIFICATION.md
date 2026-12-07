@@ -1,69 +1,19 @@
-# 🏛️ ZhiNengX Git 分支与版本流转规范
+# Git 分支与版本规范
 
-本文档规定 ZhiNengX 的开发、公测与正式发布分支。
+| 渠道 | 分支 | 版本 |
+| --- | --- | --- |
+| 本地开发 | `develop` | `X.Y.Z-dev.N.M` |
+| 公测 | `beta` | `X.Y.Z-beta.N` |
+| 正式 | `main` | `X.Y.Z` |
 
----
+## 分支与封版
 
-## 🌿 1. 分支流转
+Unified 的功能和修复在 `develop` 开发。将已验证提交合入 `beta` 公测，公测通过后将已验收提交合入 `main`。急修沿用该路线。确需隔离实验或并行工作时才开临时分支。独立美化与独立导出保留回退入口。
 
-| 版本 | 开发 | 公测 | 正式发布 |
-| --- | --- | --- | --- |
-| 合并版 | `develop` | `beta` | `main` |
+在目标发布分支构建对应渠道的单文件、更新 `CHANGELOG.md`、提交并打发布标签。发布文件的 `@version` 与更新地址由构建器生成。开发分支以 `dev-build.json` 记录 DEV 标识，发布构建清除 DEV 元数据。操作步骤见[本地调试与发版](DEVELOPMENT_WORKFLOW.md#封版与发版)。
 
-功能与修复在 `develop` 提交。验证后合入 `beta`，在 `beta` 封版。公测通过后，把已验收的提交合入 `main`，在 `main` 封正式版。线上急修走同一条路径。
+## DEV 保存
 
----
+公测和 DEV 的基础版本高于当前正式版。`N` 是下一次公测序号，`M` 是本轮保存序号，从 1 递增。已有 `10.0.1-beta.1` 时，下一轮 DEV 从 `10.0.1-dev.2.1` 开始。
 
-## 2. 封版范围
-
-发布只合入对应渠道已验收的提交。目标分支上的封版改动包括本次发行的版本号、更新日志和归档等内容。开发分支保留自己的 DEV 标识。
-
----
-
-## 📌 3. 版本号管理与修改准则
-
-1. **语义化版本号格式**：
-   - **正式版 (`main`)**：`v8.2.0` (Major.Minor.Patch)
-   - **测试体验版 (`beta`)**：`v8.2.0-beta.1`
-
-2. **修改权限与升级规则 (频道隔离红线)**：
-   - ⛔ **`develop` 分支独立性**：`develop` 频道的代码必须**永远保持在 `-dev` 标识下**（例如 `8.2.0-dev.3`）。绝不允许将 `develop` 分支上的文件直接改写为 `-beta` 版本号。
-   - 🛠️ **`develop` 碎迭代**：开发与测试对抗多轮微调时，自增四级碎版本号（如 `8.2.0-dev.3.1` ➔ `8.2.0-dev.3.4`）。
-   - 公测在 `beta` 封版，使用 `X.Y.Z-beta.N` 构建；正式版在 `main` 封版，使用 `X.Y.Z` 构建。两者均由构建器生成脚本头、清除 DEV 元数据，并将验收后的安装文件和 `CHANGELOG.md` 放进封版提交。见[封版命令](DEVELOPMENT_WORKFLOW.md#封版与发版)。
-
----
-
-## 💬 5. 提交信息规范与中英文双语纪律 (Commit Message Guidelines)
-
-> [!IMPORTANT]
-> **【强制】中英文双语 Commit 提交纪律 (Bilingual Commit Rule)**
-> 项目所有分支（包括 `feat` / `fix` / `develop` / `beta` / `main`）的每次提交（Commit），必须严格包含**中英文双语提交信息**，以确保国际化团队与本土研发的清晰协作。
-> 
-> **标准格式 (Standard Format):**
-> `<type>(<scope>): <English Description> / <中文说明>`
-> 
-> **标准示例 (Examples):**
-> - `feat(shortcuts): add choice keys 1-5 support / 合并选择题 1-5 快捷键功能`
-> - `fix(beautifier): resolve ReferenceError in DOM handler / 修复快捷键处理逻辑中的未定义变量与语法错误`
-> - `merge: release v8.2.0-beta.2 - integrate shortcuts / 合并发布 v8.2.0-beta.2 - 集成快捷键功能与稳定性修复`
-> - `docs(spec): add bilingual commit message specification / 添加中英文双语 Commit 提交信息规范`
-
----
-
-## 🚀 4. 分支流转操作示例 (SOP)
-
-### 4.1 日常开发
-
-切到 `develop` 开发合并版，验证通过后按阶段提交。
-
-### 4.2 公测与正式发布
-
-以下命令用于将已经验收的来源提交合入目标分支。用上表选择分支，将占位符替换为实际值。
-
-```bash
-git switch <目标分支>
-git merge --no-ff --no-commit <已验收的来源提交>
-# 按目标渠道更新脚本头与 CHANGELOG.md，复测后提交和打标签
-```
-
-合并到公测分支时使用 Beta 版本号。合并到 `main` 时使用正式版本号。遇到版本、日志或其他产品文件的冲突时，核对本次发布范围并保留其他产品的现行版本。
+开发迭代更新 `dev-build.json` 的 `version` 和 `modifiedAt`，把脚本、版本及验证合入同一次提交。创建本地附注标签 `v<完整 DEV 版本号>`，核对标签指向含该版本的提交。DEV 提交与标签默认留在本地，按用户要求推送。项目的双语提交格式和批量提交约定见[协作规则](../AGENTS.md)。
