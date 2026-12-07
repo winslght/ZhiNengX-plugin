@@ -664,17 +664,29 @@ async function verifyStartupAndChartRetry(browser) {
         {node:seconds, firstValue});
 
     await page.locator('#root').evaluate(root => root.insertAdjacentHTML('afterbegin',
-        '<header class="MuiAppBar-root"><span id="top-timer">3:00</span></header><span id="other-time">2:59</span>'));
+        '<header class="MuiAppBar-root"><span id="other-time">2:59</span></header><div><div>测试</div><div id="timer">3:00</div></div>'));
     assert.equal(await page.locator('.znx-topbar-timer').count(), 0, 'homepage timers are not scanned');
     await page.locator('#root').evaluate(root => root.insertAdjacentHTML('beforeend',
         '<section id="timer-test-question" class="jumbotron"><input type="text"></section>'));
-    await page.locator('#top-timer.znx-topbar-timer').waitFor();
+    const timer = page.locator('#root #timer');
+    await page.locator('#timer.znx-topbar-timer').waitFor();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#timer')).color === 'rgb(255, 51, 68)');
+    assert.deepEqual(await timer.evaluate(el => [getComputedStyle(el).color, getComputedStyle(el).fontWeight]),
+        ['rgb(255, 51, 68)', '900']);
     assert.equal(await page.locator('.znx-timer-warning-glow').count(), 0);
-    await page.locator('#top-timer').evaluate(el => { el.firstChild.data = '2:59'; });
-    await page.locator('#top-timer.znx-timer-warning-glow').waitFor();
+    await timer.evaluate(el => { el.firstChild.data = '2:59'; });
+    await page.locator('#timer.znx-timer-warning-glow').waitFor();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#timer')).textShadow.includes('rgb(255, 0, 51)'));
     assert.equal(await page.locator('#other-time.znx-topbar-timer').count(), 0);
+    await timer.evaluate(el => {
+        const next = document.createElement('div');
+        next.id = el.id;
+        next.innerHTML = '<span>4:00</span>';
+        el.replaceWith(next);
+    });
+    await page.locator('#timer.znx-topbar-timer:not(.znx-timer-warning-glow)').waitFor();
     await page.locator('#timer-test-question').evaluate(el => el.remove());
-    await page.locator('#top-timer.znx-topbar-timer').waitFor({state:'detached'});
+    await page.locator('#timer.znx-topbar-timer').waitFor({state:'detached'});
 
     await page.route(origin + '/module?tab=history', route => route.fulfill({
         contentType:'text/html;charset=utf-8',

@@ -273,8 +273,6 @@ function getSortedChoiceOptions(questionContext) {
         if (!isVisibleElement(el) || el.closest(INACTIVE_SCOPE_SELECTOR) ||
             options.has(el.parentElement?.closest(choiceSelector))) continue;
 
-        const text = el.textContent.trim();
-        if (text.includes('我没有思路') || text.includes('显示有问题')) continue;
         const { top, left } = el.getBoundingClientRect();
         visibleOptions.push({ el, top, left });
     }
@@ -295,7 +293,7 @@ function findTypingAnswer(context, active) {
 
 function getChoiceShortcuts(context, active) {
     if (!context || editableFocus(active) || findTypingAnswer(context, active)) return [];
-    return getSortedChoiceOptions(context).slice(0, 5).map(option => {
+    return getSortedChoiceOptions(context).map(option => {
         const target = option.querySelector('input[type="radio"], input[type="checkbox"]') || option;
         return isAvailableAction(option) && !target.matches(':disabled, [aria-disabled="true"], .disabled') &&
             !target.closest(INACTIVE_SCOPE_SELECTOR) ? { option, target } : null;
@@ -327,18 +325,20 @@ function setupKeyboardHints() {
     layer.style.cssText = 'position:fixed;inset:0;z-index:2147483640;pointer-events:none;overflow:hidden';
     const size = 24;
     const gap = 8;
-    const hints = ['1', '2', '3', '4', '5'].map(key => {
+    const hints = [];
+    const createHint = key => {
         const badge = document.createElement('kbd');
         badge.textContent = key;
+        if (key.length > 1) badge.title = `按 0，输入 ${key}，再按 Enter`;
         badge.hidden = true;
-        badge.style.cssText = `position:absolute;box-sizing:border-box;width:${size}px;height:${size}px;
+        badge.style.cssText = `position:absolute;box-sizing:border-box;min-width:${size}px;height:${size}px;padding-inline:3px;
             text-align:center;font:600 12px/22px system-ui,sans-serif;color:var(--znx-tab-text,#444);
             background:rgba(var(--znx-glass-rgb,255,255,255),.5);
             backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
             border:1px solid rgba(255,255,255,.3);border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.08)`;
         layer.append(badge);
         return badge;
-    });
+    };
     let frame = null;
     let observed = new Set();
     let enterTarget = null;
@@ -358,6 +358,8 @@ function setupKeyboardHints() {
         const action = resolveEnterHintAction(dialogs);
         moveEnterHint(getUncoveredControlRect(action) ? action : null);
         const targets = choices.map(choice => choice?.option);
+        while (hints.length > targets.length) hints.pop().remove();
+        while (hints.length < targets.length) hints.push(createHint(String(hints.length + 1)));
         const next = new Set([action, ...targets].filter(Boolean));
         for (const target of observed) {
             if (!next.has(target)) resize?.unobserve(target);
@@ -372,7 +374,8 @@ function setupKeyboardHints() {
         hints.forEach((badge, index) => {
             const rect = targets[index]?.getBoundingClientRect();
             const y = rect ? rect.top + rect.height / 2 : 0;
-            badge.hidden = !rect || rect.right <= 0 || rect.right + gap + size > viewportWidth ||
+            const width = Math.max(size, badge.textContent.length * 8 + 8);
+            badge.hidden = !rect || rect.right <= 0 || rect.right + gap + width > viewportWidth ||
                 y - size / 2 < 0 || y + size / 2 > viewportHeight;
             if (badge.hidden) return;
             badge.style.left = rect.right + gap + 'px';
@@ -479,6 +482,8 @@ const KeyboardManager = {
         this.isBound = true;
         this.trace('listener-registering', { target: 'window', capture: true });
         const scheduleHints = setupKeyboardHints();
+        let extendedChoice = null;
+        const clearExtendedChoice = () => { extendedChoice = null; };
         const clearSolutionHandoff = () => {
             if (!solutionEnterHandoff) return;
             solutionEnterHandoff = null;
@@ -488,7 +493,13 @@ const KeyboardManager = {
         window.addEventListener('keyup', e => {
             if (e.key === 'Enter' || e.keyCode === 13) this.resetEnter();
         }, true);
-        window.addEventListener('blur', () => this.resetEnter());
+        window.addEventListener('blur', () => {
+            this.resetEnter();
+            clearExtendedChoice();
+        });
+        window.addEventListener('pointerdown', clearExtendedChoice, true);
+        window.addEventListener('focusin', clearExtendedChoice, true);
+        window.addEventListener('popstate', clearExtendedChoice);
         window.addEventListener('click', rememberQuestionSubmission, true);
         window.addEventListener('click', event => {
             clearSolutionHandoff();
@@ -497,7 +508,8 @@ const KeyboardManager = {
         window.addEventListener('pointerdown', clearSolutionHandoff, true);
         window.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' && e.keyCode !== 13) clearSolutionHandoff();
-        const isDiagnosticKey = e.key === 'Enter' || /^[1-5]$/.test(e.key);
+        const isDigit = /^[0-9]$/.test(e.key);
+        const isDiagnosticKey = e.key === 'Enter' || isDigit;
         if (isDiagnosticKey) this.trace('keydown-received', {
             key: e.key,
             eventPhase: e.eventPhase,
@@ -506,8 +518,36 @@ const KeyboardManager = {
             isTrusted: e.isTrusted
         });
 
-        if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+        if (e.defaultPrevented || e.isComposing || e.keyCode === 229) {
+            clearExtendedChoice();
+            return;
+        }
         const dialogs = getOpenDialogs();
+        if (extendedChoice) {
+            const pending = extendedChoice;
+            clearExtendedChoice();
+            const context = findQuestionInteractionContext();
+            const choices = getChoiceShortcuts(context, document.activeElement);
+            if (!dialogs.length && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey &&
+                context === pending.context && e.timeStamp <= pending.expiresAt &&
+                choices.length === pending.options.length &&
+                choices.every((choice, index) => choice?.option === pending.options[index]?.option)) {
+                if (isDigit || e.key === 'Enter' || e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    if (e.repeat) {
+                        extendedChoice = pending;
+                    } else if (isDigit && pending.digits.length < String(choices.length).length) {
+                        pending.digits += e.key;
+                        pending.expiresAt = e.timeStamp + 3000;
+                        extendedChoice = pending;
+                    } else if (e.key === 'Enter' && Number(pending.digits) >= 10) {
+                        choices[Number(pending.digits) - 1]?.target.click();
+                    }
+                    return;
+                }
+            }
+        }
         if (e.key === 'Enter' || e.keyCode === 13) {
             this.handleEnter(e, dialogs);
             return;
@@ -545,8 +585,14 @@ const KeyboardManager = {
             }
         }
 
-        if (/^[1-5]$/.test(e.key)) {
-            const choice = getChoiceShortcuts(questionContext, activeEl)[Number(e.key) - 1];
+        if (isDigit && !e.shiftKey) {
+            const choices = getChoiceShortcuts(questionContext, activeEl);
+            if (e.key === '0' && !e.repeat && choices.length > 9) {
+                e.preventDefault();
+                extendedChoice = { context: questionContext, options: choices, digits: '', expiresAt: e.timeStamp + 3000 };
+                return;
+            }
+            const choice = choices[Number(e.key) - 1];
             if (choice?.target.isConnected) {
                 e.preventDefault();
                 choice.target.click();

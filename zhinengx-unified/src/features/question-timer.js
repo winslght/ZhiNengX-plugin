@@ -32,30 +32,21 @@ export function setupTopBarTimerEnhancer() {
     `;
     document.head.appendChild(style);
 
-    let topBar = null;
-    let marked = new Set();
-    const updateTimers = () => {
-        const timers = new Set();
-        for (const element of topBar?.querySelectorAll('*') || []) {
-            if (element.firstElementChild) continue;
-            const match = /^(\d{1,2}):([0-5]\d)$/.exec(element.textContent.trim());
-            if (!match || !element.getClientRects().length) continue;
-            timers.add(element);
-            element.classList.add('znx-topbar-timer');
-            element.classList.toggle('znx-timer-warning-glow', Number(match[1]) * 60 + Number(match[2]) < 180);
-        }
-        for (const element of marked) {
-            if (!timers.has(element)) element.classList.remove('znx-topbar-timer', 'znx-timer-warning-glow');
-        }
-        marked = timers;
+    let timer = null;
+    const updateTimer = () => {
+        if (!timer) return;
+        const match = /^(\d+):([0-5]\d)$/.exec(timer.textContent.trim());
+        timer.classList.toggle('znx-topbar-timer', Boolean(match));
+        timer.classList.toggle('znx-timer-warning-glow', !!match && Number(match[1]) * 60 + Number(match[2]) < 180);
     };
-    const observer = new MutationObserver(updateTimers);
+    const observer = new MutationObserver(updateTimer);
     return isDoing => {
-        const nextBar = isDoing ? document.querySelector('#root .MuiAppBar-root, #root header') : null;
-        if (nextBar === topBar) return;
+        const nextTimer = isDoing ? document.querySelector('#root #timer') : null;
+        if (nextTimer === timer) return;
         observer.disconnect();
-        topBar = nextBar;
-        if (topBar) observer.observe(topBar, { childList: true, subtree: true, characterData: true });
-        updateTimers();
+        timer?.classList.remove('znx-topbar-timer', 'znx-timer-warning-glow');
+        timer = nextTimer;
+        if (timer) observer.observe(timer, { childList: true, subtree: true, characterData: true });
+        updateTimer();
     };
 }

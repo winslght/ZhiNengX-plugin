@@ -563,6 +563,30 @@ async function verifyEnterFlowAndHints(browser) {
         await hintAt('Enter','#continueButton');
         await page.keyboard.press('Enter');
         assert.deepEqual((await hits()).slice(-2),['submit','result'],'a result button enabled in place can advance');
+
+        for (const count of [4, 5, 6, 9, 10, 4]) {
+            await page.locator('#options').evaluate((options, count) => {
+                options.style.gap = '0';
+                options.replaceChildren();
+                for (let index = count; index >= 1; index--) {
+                    const label = document.createElement('label');
+                    label.id = 'choiceButton' + index;
+                    label.style.order = index;
+                    label.innerHTML = '<input type="radio" name="choice">' +
+                        (index === 5 ? '我没有思路' : '选项 ' + index);
+                    options.append(label);
+                }
+            }, count);
+            const last = '#choiceButton' + count;
+            await page.waitForFunction(({softKeys, count}) => document.querySelectorAll(softKeys).length === count,
+                {softKeys, count});
+            await hintAt(String(count), last);
+            assert.equal(await page.locator(softKeys).count(), count);
+            for (const key of count > 9 ? ['0','1','0','Enter'] : [String(count)]) {
+                await page.keyboard.press(key);
+            }
+            assert.equal(await page.locator(last + ' input').isChecked(), true);
+        }
     } finally {
         await page.close();
     }

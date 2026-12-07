@@ -48,7 +48,7 @@ Unified 在 `develop` 开发，经 `beta` 公测后进入 `main` 正式发布。
 
 ## 3. DEV 保存与更新说明
 
-开发保存更新 `zhinengx-unified/dev-build.json` 的 `version`、`modifiedAt`，将代码、版本和验证合入同一双语提交。创建并核对同名本地附注标签，交付时给出提交号与标签。DEV 提交和标签默认留在本地。版本格式和渠道规则见[分支规范](docs/GIT_FLOW_SPECIFICATION.md)。
+开发保存更新 `zhinengx-unified/dev-build.json` 的 `version`、`modifiedAt`，将代码、版本和验证合入同一双语提交。创建并核对同名附注标签。验证通过后推送 `develop` 与本轮 DEV 标签，交付时给出提交号与标签。版本格式和渠道规则见[分支规范](docs/GIT_FLOW_SPECIFICATION.md)。
 
 开发和发布更新按「修复」「优化」「新增」「已知问题」记录。写清页面或功能、触发条件及用户可见变化。「已知问题」始终保留，未验证场景另行注明。见[发布模板](docs/RELEASE_TEMPLATE.md)。
 

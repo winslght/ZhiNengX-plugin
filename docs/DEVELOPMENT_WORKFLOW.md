@@ -30,7 +30,7 @@ npm run watch
 
 ### 验证与保存
 
-从 `zhinengx-unified` 执行 `npm test` 构建 DEV 并运行本机 Chrome 离线回归。记录浏览器直接安装、真实账号或脚本管理器验证的实际结果。满足[DEV 保存规则](GIT_FLOW_SPECIFICATION.md#dev-保存)后再打本地标签。
+从 `zhinengx-unified` 执行 `npm test` 构建 DEV 并运行本机 Chrome 离线回归。记录浏览器直接安装、真实账号或脚本管理器验证的实际结果。按 [DEV 保存规则](GIT_FLOW_SPECIFICATION.md#dev-保存)提交、打标签并推送。
 
 ## 封版与发版
 
