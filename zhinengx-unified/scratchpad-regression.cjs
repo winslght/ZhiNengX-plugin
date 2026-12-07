@@ -95,6 +95,8 @@ async function verifyScratchpad(browser, script) {
     const action = name => panel.getByRole('button', { name });
     const bluePreset = panel.locator('[data-znx-scratchpad-color-slot="2"]');
     const colorInput = panel.locator('#znx-scratchpad-color');
+    const widthSlider = panel.locator('#znx-scratchpad-width');
+    const scroller = panel.locator('#znx-scratchpad-paper-scroll');
     try {
         await page.route('**/*', route => {
             const url = new URL(route.request().url());
@@ -136,6 +138,7 @@ async function verifyScratchpad(browser, script) {
 
         await action(/全屏/).click();
         await setMode(page, 'full');
+        await panel.evaluate(element => Promise.allSettled(element.getAnimations().map(animation => animation.finished)));
         assert.match(await stemPreview.innerText(), /中文题干/);
         assert.equal(await stemPreview.locator('.katex math').count(), 1);
         assert.equal(await stemPreview.locator('.MathJax_SVG math').count(), 1);
@@ -145,6 +148,31 @@ async function verifyScratchpad(browser, script) {
         assert.equal(await stemPreview.locator('img[alt="收藏"], img[alt="工具图"], input, button').count(), 0);
         assert.equal(await page.locator(activeStem + ' math').count(), 1, 'the live formula must remain attached');
         assert.ok((await getColorCounts(canvas)).black > initial.black + 15, 'full-screen expansion must preserve ink');
+        assert.equal(await widthSlider.inputValue(), '2', 'the default brush should be finer');
+        const beforeErase = await getColorCounts(canvas);
+        await action('橡皮').click();
+        const inkBox = await canvas.boundingBox();
+        await page.mouse.click(inkBox.x + 43, inkBox.y + 35);
+        const partlyErased = await getColorCounts(canvas);
+        assert.ok(partlyErased.black > 0 && partlyErased.black < beforeErase.black - 10,
+            'eraser must remove only the part it touches');
+        await action('撤销').click();
+        const restoredInk = await getColorCounts(canvas);
+        // Repeated readback can change the browser's 2D rasterization backend.
+        assert.ok(Math.abs(restoredInk.black - beforeErase.black) <= 5, 'undo must restore erased ink');
+        await action('橡皮').click();
+        await drawStroke(cdp, canvas, 'pen', 120);
+        const thin = (await getColorCounts(canvas)).black - restoredInk.black;
+        await action('撤销').click();
+        await widthSlider.evaluate(element => {
+            element.value = '5';
+            element.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        assert.deepEqual(await getColorCounts(canvas), restoredInk, 'resizing the brush must only affect new strokes');
+        await drawStroke(cdp, canvas, 'pen', 120);
+        assert.ok((await getColorCounts(canvas)).black - restoredInk.black > thin,
+            'a larger width must produce visibly thicker ink');
+        await action('撤销').click();
         await page.keyboard.press('1');
         assert.equal(await page.locator('input[name="choice"]:checked').count(), 0,
             'typing while the full sheet is active must not select a background choice');
@@ -160,6 +188,51 @@ async function verifyScratchpad(browser, script) {
         await action(/撤销/).click();
         assert.equal((await getColorCounts(canvas)).blue, initial.blue, 'undo must only remove the latest stroke');
         assert.ok((await getColorCounts(canvas)).black > initial.black + 15, 'undo must preserve the earlier stroke');
+
+        const scrollBox = await scroller.boundingBox();
+        const stripX = Math.round(scrollBox.x + scrollBox.width - 17);
+        const stripY = Math.round(scrollBox.y + scrollBox.height * 0.8);
+        await scroller.evaluate(element => {
+            element.addEventListener('scrollend', () => { element.dataset.testScrollEnded = 'true'; }, { once: true });
+        });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: stripX, y: stripY }] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: stripX, y: stripY - 90 }] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await page.waitForFunction(() => {
+            const element = document.querySelector('#znx-scratchpad-paper-scroll');
+            return element.dataset.testScrollEnded === 'true' && element.scrollTop > 30;
+        });
+        const oldHeight = await scroller.evaluate(element => element.scrollHeight);
+        await scroller.evaluate(element => { element.scrollTop = element.scrollHeight; });
+        await page.waitForFunction(height => document.querySelector('#znx-scratchpad-paper-scroll').scrollHeight > height, oldHeight);
+        const lowerTop = await scroller.evaluate(element => element.scrollTop);
+        assert.deepEqual(await getColorCounts(canvas), initial, 'offscreen ink must not be painted at the new position');
+        await drawStroke(cdp, canvas, 'pen', 64);
+        const lowerInk = await getColorCounts(canvas);
+        assert.ok(lowerInk.blue > 15, 'extended paper must accept new strokes ' + JSON.stringify({
+            lowerInk, lowerTop, scrolledTo: await scroller.evaluate(element => element.scrollTop),
+            canvas: await canvas.boundingBox(), scroller: await scroller.boundingBox()
+        }));
+        await action('折叠题目').click();
+        assert.equal(await stemPreview.isVisible(), false);
+        assert.equal(await scroller.evaluate(element => element.scrollTop), lowerTop);
+        await action('查看题目').click();
+        assert.match(await stemPreview.innerText(), /中文题干/);
+        assert.equal(await scroller.evaluate(element => element.scrollTop), lowerTop);
+        assert.deepEqual(await getColorCounts(canvas), lowerInk, 'opening the question must keep the lower draft in place');
+        await action('收起').click();
+        await setMode(page, 'closed');
+        await trigger.click();
+        await setMode(page, 'half');
+        assert.equal(await scroller.evaluate(element => element.scrollTop), lowerTop,
+            'returning to the same question must keep the paper position');
+        assert.deepEqual(await getColorCounts(canvas), lowerInk);
+        await action('全屏').click();
+        await setMode(page, 'full');
+        await scroller.evaluate(element => { element.scrollTop = 0; });
+        const topInk = await getColorCounts(canvas);
+        assert.ok(Math.abs(topInk.black - restoredInk.black) <= 5 && topInk.blue === restoredInk.blue,
+            'returning to the first screen must restore its ink');
 
         await action(/半屏/).click();
         await setMode(page, 'half');
@@ -194,7 +267,8 @@ async function verifyScratchpad(browser, script) {
         await setMode(page, 'half');
         await bluePreset.click();
         assert.equal(await colorInput.inputValue(), '#1744fd', 'edited preset must survive a reload');
-        console.log('Scratchpad narrow toolbar, live scrolling, pen/mouse/touch, formula and figures, resize, undo/clear, custom colors and SPA isolation OK');
+        assert.equal(await widthSlider.inputValue(), '5', 'preferred pen width must survive a reload');
+        console.log('Scratchpad toolbar, input, pressure width, erasing/undo, long paper, pinned question, resize, colors and SPA isolation OK');
     } finally {
         await page.close();
     }

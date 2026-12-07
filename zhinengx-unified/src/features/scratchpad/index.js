@@ -1,10 +1,13 @@
 import { createScratchpadInk } from './ink.js';
 import { createScratchpadPanel } from './panel.js';
 import { prepareHalfScroll } from './half-scroll.js';
+import { createPaperScroll } from './paper-scroll.js';
 import { isSameScratchpadQuestion, readScratchpadQuestion, renderScratchpadQuestion } from './question.js';
 
 const COLORS_KEY = 'znx_scratchpad_colors';
+const PEN_WIDTH_KEY = 'znx_scratchpad_pen_width';
 const DEFAULT_COLORS = ['#17191d', '#cb2639', '#215fca'];
+const DEFAULT_PEN_WIDTH = 2;
 const SAVED_QUESTIONS = 12;
 
 function readColors() {
@@ -18,10 +21,22 @@ function readColors() {
     return [...DEFAULT_COLORS];
 }
 
+function readPenWidth() {
+    try {
+        const width = Number(localStorage.getItem(PEN_WIDTH_KEY));
+        if (width >= 1 && width <= 6 && Number.isInteger(width * 4)) return width;
+    } catch {
+        // Drawing remains available when site storage is disabled.
+    }
+    return DEFAULT_PEN_WIDTH;
+}
+
 export function createScratchpad() {
     const colors = readColors();
     const drafts = new Map();
     let selectedColor = 0;
+    let penWidth = readPenWidth();
+    let erasing = false;
     let mode = 'closed';
     let route;
     let current;
@@ -29,6 +44,8 @@ export function createScratchpad() {
     let trigger;
     let panel;
     let ink;
+    let paper;
+    let activeDraft;
     let releaseScroll;
     let releaseBackground;
 
@@ -39,6 +56,17 @@ export function createScratchpad() {
     function selectColor(index) {
         selectedColor = index;
         panel.setColors(colors, selectedColor);
+        erasing = false;
+        panel.setEraser(false);
+    }
+
+    function changeWidth(width) {
+        penWidth = width;
+        try {
+            localStorage.setItem(PEN_WIDTH_KEY, String(width));
+        } catch {
+            // Keep the selected width available for the current page.
+        }
     }
 
     function changeColor(index, color) {
@@ -71,12 +99,14 @@ export function createScratchpad() {
         if (!current || !card?.isConnected) return;
         if (mode === 'closed') {
             const activeDraftKey = current.stem || current.id ? current.key : current.scope;
-            let strokes = drafts.get(activeDraftKey);
-            if (!strokes) strokes = [];
+            activeDraft = drafts.get(activeDraftKey) || { strokes: [], top: 0, height: 0, questionOpen: true };
             drafts.delete(activeDraftKey);
-            drafts.set(activeDraftKey, strokes);
+            drafts.set(activeDraftKey, activeDraft);
             if (drafts.size > SAVED_QUESTIONS) drafts.delete(drafts.keys().next().value);
-            ink.setStrokes(strokes);
+            ink.setStrokes(activeDraft.strokes);
+            panel.setQuestionOpen(activeDraft.questionOpen);
+            erasing = false;
+            panel.setEraser(false);
         }
         ink.finish();
         mode = nextMode;
@@ -92,6 +122,7 @@ export function createScratchpad() {
             releaseBackground = undefined;
         }
         panel.show(mode);
+        paper.setDraft(activeDraft);
         trigger?.setAttribute('aria-expanded', 'true');
         if (mode === 'half' && !releaseScroll) {
             releaseScroll = prepareHalfScroll(current.stem || card, panel.element);
@@ -114,9 +145,9 @@ export function createScratchpad() {
         if (current && !isSameScratchpadQuestion(current, question)) {
             close(false);
         } else if (current && current.key !== question.key && drafts.has(current.key)) {
-            const strokes = drafts.get(current.key);
+            const draft = drafts.get(current.key);
             drafts.delete(current.key);
-            drafts.set(question.key, strokes);
+            drafts.set(question.key, draft);
         }
         current = question;
     }
@@ -143,11 +174,25 @@ export function createScratchpad() {
         if (!panel) {
             panel = createScratchpadPanel({
                 onModeChange: show, onClose: () => close(), onSelectColor: selectColor, onChangeColor: changeColor,
-                onUndo: () => ink.undo(), onClear: () => ink.clear()
+                onUndo: () => ink.undo(), onClear: () => ink.clear(), onWidth: changeWidth,
+                onEraser: () => {
+                    erasing = !erasing;
+                    panel.setEraser(erasing);
+                },
+                onQuestionToggle: open => {
+                    ink.finish();
+                    activeDraft.questionOpen = open;
+                    panel.setQuestionOpen(open);
+                }
             });
             document.body.append(panel.element);
             panel.setColors(colors, selectedColor);
-            ink = createScratchpadInk(panel.canvas, { getColor: () => colors[selectedColor], onChange: updateControls });
+            panel.setWidth(penWidth);
+            ink = createScratchpadInk(panel.canvas, panel.scroller, {
+                getBrush: () => ({ color: colors[selectedColor], size: penWidth, erase: erasing }),
+                onChange: updateControls
+            });
+            paper = createPaperScroll(panel.scroller, panel.paper, panel.canvas);
             updateControls();
             document.addEventListener('keydown', event => {
                 if (event.key !== 'Escape' || event.defaultPrevented || mode === 'closed') return;

@@ -116,8 +116,8 @@ const STYLES = `
         display: none;
         flex: 0 1 auto;
         box-sizing: border-box;
-        max-height: 32vh;
-        max-height: 32dvh;
+        max-height: 26vh;
+        max-height: 26dvh;
         min-height: 0;
         overflow: auto;
         overscroll-behavior: contain;
@@ -125,12 +125,45 @@ const STYLES = `
         border-bottom: 1px solid var(--scratchpad-edge);
         background: var(--scratchpad-control);
     }
-    #znx-scratchpad[data-size="full"] #znx-scratchpad-stem { display: block; }
+    #znx-scratchpad[data-size="full"] #znx-scratchpad-stem:not([hidden]) { display: block; }
+    #znx-scratchpad:not([data-size="full"]) #znx-scratchpad-question-toggle { display: none; }
     #znx-scratchpad-stem img { max-width: 100%; height: auto; }
+    #znx-scratchpad-width { accent-color: var(--scratchpad-accent); width: clamp(60px, 14vw, 110px); }
+    #znx-scratchpad .znx-scratchpad-width-preview {
+        display: block;
+        width: 16px;
+        min-height: 1px;
+        border-radius: 4px;
+        background: currentColor;
+    }
+    #znx-scratchpad .znx-scratchpad-paper-area {
+        position: relative;
+        flex: 1 1 0;
+        min-height: 0;
+    }
+    #znx-scratchpad-paper-scroll {
+        position: absolute;
+        inset: 0;
+        overflow: hidden auto;
+        overscroll-behavior: contain;
+        touch-action: pan-y;
+        background: var(--scratchpad-chrome);
+    }
+    #znx-scratchpad .znx-scratchpad-scroll-hint {
+        position: absolute;
+        inset-inline-end: 9px;
+        top: 50%;
+        translate: 0 -50%;
+        pointer-events: none;
+        color: var(--scratchpad-text);
+        font-size: 15px;
+        opacity: .65;
+    }
     #znx-scratchpad-canvas {
         display: block;
-        flex: 1 1 0;
-        width: 100%;
+        position: sticky;
+        top: 0;
+        width: calc(100% - 32px);
         min-height: 0;
         min-width: 0;
         background: #fff;
@@ -144,6 +177,10 @@ const STYLES = `
         #znx-scratchpad .znx-scratchpad-controls { gap: 3px; }
         #znx-scratchpad button, #znx-scratchpad-color { min-width: 36px; padding: 0 4px; }
         #znx-scratchpad-color { width: 36px; padding: 8px; }
+    }
+    @media (max-height: 450px) {
+        #znx-scratchpad .znx-scratchpad-toolbar { padding-block: 3px; }
+        #znx-scratchpad button, #znx-scratchpad-color { min-height: 36px; }
     }
     @media (prefers-reduced-motion: reduce) {
         #znx-scratchpad, #znx-scratchpad[data-mode="closed"] { transition: none; }
@@ -205,7 +242,32 @@ function createPalette(onSelectColor, onChangeColor) {
     return { group, setColors };
 }
 
-export function createScratchpadPanel({ onModeChange, onClose, onSelectColor, onChangeColor, onUndo, onClear }) {
+function createWidthControl(onChange) {
+    const group = createControlGroup('画笔粗细');
+    const slider = document.createElement('input');
+    slider.id = 'znx-scratchpad-width';
+    slider.type = 'range';
+    Object.assign(slider, { min: '1', max: '6', step: '0.25' });
+    slider.setAttribute('aria-label', '笔迹粗细');
+    const sample = document.createElement('span');
+    sample.className = 'znx-scratchpad-width-preview';
+    sample.setAttribute('aria-hidden', 'true');
+    const setWidth = value => {
+        slider.value = value;
+        sample.style.height = value + 'px';
+        slider.setAttribute('aria-valuetext', value + ' 像素');
+    };
+    slider.addEventListener('input', () => {
+        setWidth(slider.valueAsNumber);
+        onChange(slider.valueAsNumber);
+    });
+    group.append(sample, slider);
+    return { group, setWidth };
+}
+
+export function createScratchpadPanel({
+    onModeChange, onClose, onSelectColor, onChangeColor, onUndo, onClear, onWidth, onEraser, onQuestionToggle
+}) {
     installStyles();
     const element = document.createElement('section');
     element.id = 'znx-scratchpad';
@@ -217,14 +279,19 @@ export function createScratchpadPanel({ onModeChange, onClose, onSelectColor, on
     const bar = document.createElement('div');
     bar.className = 'znx-scratchpad-toolbar';
     const palette = createPalette(onSelectColor, onChangeColor);
+    const width = createWidthControl(onWidth);
+    const eraser = createButton('znx-scratchpad-eraser', '橡皮', onEraser);
+    palette.group.append(eraser);
     const actions = createControlGroup('草稿纸操作');
     const undo = createButton('znx-scratchpad-undo', '撤销', onUndo);
     const clear = createButton('znx-scratchpad-clear', '清空', onClear);
     const mode = createButton('znx-scratchpad-mode', '全屏', () =>
         onModeChange(element.dataset.mode === 'full' ? 'half' : 'full'));
     const close = createButton('znx-scratchpad-close', '收起', onClose);
-    actions.append(undo, clear, mode, close);
-    bar.append(palette.group, actions);
+    const questionToggle = createButton('znx-scratchpad-question-toggle', '折叠题目', () => onQuestionToggle(stem.hidden));
+    questionToggle.setAttribute('aria-controls', 'znx-scratchpad-stem');
+    actions.append(undo, clear, questionToggle, mode, close);
+    bar.append(palette.group, width.group, actions);
 
     const stem = document.createElement('div');
     stem.id = 'znx-scratchpad-stem';
@@ -235,7 +302,32 @@ export function createScratchpadPanel({ onModeChange, onClose, onSelectColor, on
     const canvas = document.createElement('canvas');
     canvas.id = 'znx-scratchpad-canvas';
     canvas.setAttribute('aria-label', '手写区域');
-    element.append(bar, stem, canvas);
+    const paper = document.createElement('div');
+    paper.append(canvas);
+    const scroller = document.createElement('div');
+    scroller.id = 'znx-scratchpad-paper-scroll';
+    scroller.setAttribute('aria-label', '草稿纸滚动区');
+    scroller.tabIndex = 0;
+    scroller.append(paper);
+    const paperArea = document.createElement('div');
+    paperArea.className = 'znx-scratchpad-paper-area';
+    const hint = document.createElement('span');
+    hint.className = 'znx-scratchpad-scroll-hint';
+    hint.setAttribute('aria-hidden', 'true');
+    hint.textContent = '↕';
+    paperArea.append(scroller, hint);
+    element.append(bar, stem, paperArea);
+
+    function setQuestionOpen(open) {
+        stem.hidden = !open;
+        questionToggle.textContent = open ? '折叠题目' : '查看题目';
+        questionToggle.setAttribute('aria-expanded', String(open));
+    }
+
+    function setEraser(enabled) {
+        eraser.setAttribute('aria-pressed', String(enabled));
+        canvas.style.cursor = enabled ? 'cell' : '';
+    }
 
     function show(nextMode) {
         element.dataset.size = nextMode;
@@ -256,8 +348,10 @@ export function createScratchpadPanel({ onModeChange, onClose, onSelectColor, on
     }
 
     setHasInk(false);
+    setQuestionOpen(true);
     return {
-        element, canvas, stem, show, hide, setHasInk, setColors: palette.setColors,
+        element, canvas, stem, scroller, paper, show, hide, setHasInk, setColors: palette.setColors,
+        setWidth: width.setWidth, setEraser, setQuestionOpen,
         focus: () => close.focus({ preventScroll: true })
     };
 }
