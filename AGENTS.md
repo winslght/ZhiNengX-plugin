@@ -1,8 +1,6 @@
 # ZhiNengX Project Rules & Agent Guidelines
 
-Welcome to the **ZhiNengX** workspace! This project maintains four userscripts for the ZhiNengX 考研数学 platform: Unified, Beautifier, Exporter, and Snapshot Capture.
-
-All AI agents working on this project MUST strictly follow the repository rules and development SOPs outlined below.
+ZhiNengX 维护 Unified、独立美化、独立导出和快照采集。项目资料从[文档索引](docs/README.md)进入。
 
 ---
 
@@ -44,29 +42,15 @@ All git commits MUST strictly follow the **Bilingual Commit Format**:
 
 ---
 
-## 🌿 2. Git Branching & Protection Redlines (分支模型与防护红线)
+## 2. 分支与封版
 
-1. **`main` Branch**: Stable publishing branch. Merge the tested commit from the corresponding Beta branch and prepare the stable release on `main`. Develop features and fixes on the development branches.
-2. **Unified**: Develop and fix on `develop`, merge to `beta` for public testing, and promote the approved Beta commit to `main` for a stable release. Standalone scripts are retained for rollback.
-3. **Urgent Fixes**: Fix on the corresponding development branch and validate and promote through the same branches. Open a temporary branch only when work needs isolation.
+Unified 在 `develop` 开发，经 `beta` 公测后进入 `main` 正式发布。线上急修沿用同一流程，需要隔离时才开临时分支。独立美化和独立导出保留为回退入口。详见[分支规范](docs/GIT_FLOW_SPECIFICATION.md)与[发版操作](docs/DEVELOPMENT_WORKFLOW.md#封版与发版)。
 
----
+## 3. DEV 保存与更新说明
 
-## 📌 3. Version Bumping Rules (版本号规则)
+开发保存更新 `zhinengx-unified/dev-build.json` 的 `version`、`modifiedAt`，将代码、版本和验证合入同一双语提交。创建并核对同名附注标签。验证通过后推送 `develop` 与本轮 DEV 标签，交付时给出提交号与标签。版本格式和渠道规则见[分支规范](docs/GIT_FLOW_SPECIFICATION.md)。
 
-- 撰写开发或发布更新日志时，按「修复」「优化」「新增」「已知问题」分类。逐条写明涉及的页面或功能、触发条件（如适用）和用户可见的变化。没有改动的分类可省略。「已知问题」每次都要交代，有则写明表现和影响范围，没有则写「暂无已知问题」，未验证的场景另行注明。
-- 合并版在 `develop` 开发和验证。每次开发保存递增 `DEV_BUILD.version` 并同步 `DEV_BUILD.modifiedAt`。合入 `beta` 或 `main` 封版时将 `DEV_BUILD` 置为 `null`，发布版本以脚本头的 `@version` 为准。
-- 合并版从 `10.0.0` 开始独立编号，首轮使用 `10.0.0-dev.1.1`、`10.0.0-beta.1`、`10.0.0`。快照脚本沿用自身版本线。
-- 合并版的 `X.Y.Z-dev.N.M` 中，`N` 取即将发布的 Beta 序号，`M` 从 1 开始逐次递增。例如 `10.0.0-beta.2` 发布后，下一轮使用 `10.0.0-dev.3.1`、`10.0.0-dev.3.2`，验收后封版为 `10.0.0-beta.3`。公测和开发轮次的基础版本应高于当前正式版。
-- 每次递增 DEV 版本号，把版本号、脚本改动及相关验证合成一次符合第 1 节的双语 commit。该提交就是本轮迭代的保存节点。
-- 提交后创建本地附注标签 `v<完整 DEV 版本号>`，例如 `v10.0.0-dev.1.2`。核对标签指向包含该版本号的提交，并在交付时给出提交号和标签名。DEV 提交与标签默认留在本地，按用户要求推送。
-- 开发迭代仅更新本地 DEV 标识。
-- Update the scripts’ `@version` and `CHANGELOG.md` when preparing a release on the target branch (`beta` or `main`). Keep release-only metadata out of the development branch.
-- 公测和本地开发使用高于当前正式版的基础版本号。正式版为 8.4.0 时，下一轮使用 8.4.1-beta.1 和 8.4.1-dev.1.1。独立本地存根同步使用 DEV 版本。
-- Version string format:
-  - Production (`main`): `X.Y.Z`
-  - Public Beta (`beta`): `X.Y.Z-beta.N`
-  - Local development (`develop`): `X.Y.Z-dev.N.M`
+开发和发布更新按「修复」「优化」「新增」「已知问题」记录。写清页面或功能、触发条件及用户可见变化。「已知问题」始终保留，未验证场景另行注明。见[发布模板](docs/RELEASE_TEMPLATE.md)。
 
 ---
 
@@ -82,7 +66,7 @@ All git commits MUST strictly follow the **Bilingual Commit Format**:
 
 ## 🧠 5. Clean Architecture & High-Cohesion Low-Coupling Principles (高内聚低耦合与 Clean Code 原则)
 
-To prevent monolithic/spaghetti code ("屎山代码") and breaking unexpected global regressions ("牵一发而动全身"), all code written for ZhiNengX MUST strictly follow these 8 Clean Code principles (Full Spec: [`clean-architecture-spec.md`](file:///.agents/rules/clean-architecture-spec.md)):
+To prevent monolithic/spaghetti code ("屎山代码") and breaking unexpected global regressions ("牵一发而动全身"), all code written for ZhiNengX MUST strictly follow these 8 Clean Code principles (Full Spec: [`clean-architecture-spec.md`](.agents/rules/clean-architecture-spec.md)):
 
 1. **High Cohesion & Low Coupling (高内聚、低耦合)**: Modules must be tightly focused on their inner domain while staying decoupled from external modules. Modifying feature A must NEVER break feature B.
 2. **Single Responsibility Principle (单一职责原则 / SRP)**: One module/function only does ONE thing well. Separate DOM extraction, CSS injection, state management, event listening, and API fallback into decoupled helper functions.
@@ -121,12 +105,15 @@ All agents executing tasks in this codebase MUST incorporate the following opera
 
 ---
 
-## 📚 Project Skills Reference
+## 本地 Skills
 
-The workspace includes specialized Antigravity Skills in `.agents/skills/`:
-- [`zhinengx-git-flow`](file:///.agents/skills/zhinengx-git-flow/SKILL.md) — 6-Dimensional Git flow model & merge SOPs
-- [`zhinengx-dev-debug-sop`](file:///.agents/skills/zhinengx-dev-debug-sop/SKILL.md) — `file://` local zero-push debugging & bug isolation
-- [`zhinengx-release-sop`](file:///.agents/skills/zhinengx-release-sop/SKILL.md) — Release SOP, version bumping, and tag management
-- [`zhinengx-architecture-spec`](file:///.agents/skills/zhinengx-architecture-spec/SKILL.md) — Plugin architecture, DOM parsing, LaTeX extraction, CSS glassmorphism, Clean Code principles
-- [`zhinengx-roadmap-and-issues`](file:///.agents/skills/zhinengx-roadmap-and-issues/SKILL.md) — Active known issues matrix & feature backlog roadmap
-- [`zhinengx-adversarial-dev-sop`](file:///.agents/skills/zhinengx-adversarial-dev-sop/SKILL.md) — Multi-agent adversarial development workflow (A/B/C role model)
+`.agents/` 由本地环境提供，普通克隆可直接使用[仓库文档](docs/README.md)。
+
+| 场景 | Skill |
+| --- | --- |
+| 分支、提交和 DEV 保存 | `zhinengx-git-flow` |
+| 本地构建、浏览器调试和回归 | `zhinengx-dev-debug-sop` |
+| Beta 或正式封版 | `zhinengx-release-sop` |
+| 定位实现、页面适配和数据流 | `zhinengx-architecture-spec` |
+| 路线图和问题状态核对 | `zhinengx-roadmap-and-issues` |
+| 复杂或关键变更的独立审查 | `zhinengx-adversarial-dev-sop` |

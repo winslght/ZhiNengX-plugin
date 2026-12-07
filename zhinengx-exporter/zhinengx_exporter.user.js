@@ -5,8 +5,7 @@
 // @description  自动识别数学一、数学二、数学三，一键导出纯净 Markdown 诊断报告与 ECharts 可视化数据大屏
 // @author       winslght
 // @license      MIT
-// @match        https://*.bestzixue.com/*
-// @match        https://*.zhinengxing.com/*
+// @match        https://app.bestzixue.com/*
 // @icon         https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/main/icon.png
 // @run-at       document-start
 // @grant        GM_setClipboard

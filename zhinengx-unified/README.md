@@ -1,30 +1,82 @@
 # 知能行考研数学助手 · 脚本说明
 
-入口为 `ZhiNengX.user.js`，包含训练与做题辅助、题目复盘、备考倒计时和学习分析。当前公测版为 `10.0.0-beta.4`。
+源码入口是 [`src/index.js`](src/index.js)，安装产物是 `dist/ZhiNengX.user.js`。本地开发版本与保存时间记录在 [`dev-build.json`](dev-build.json)。
 
 在 `develop` 开发、在 `beta` 公测、在 `main` 发正式版。[快照工具](../dev_resources/snapshots/README.md)独立用于开发与验证。
 
 ## 安装、启用和回退
 
-1. 在 Tampermonkey 中 [安装公测版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/beta/zhinengx-unified/ZhiNengX.user.js)。本地验证可运行 `node serve.cjs`，再打开 [本机安装入口](http://127.0.0.1:18767/ZhiNengX.user.js)。
-2. 从旧脚本升级时，启用当前脚本后停用旧的美化、导出和调试条目，再刷新知能行。在原浏览器和站点继续使用已有美化设置和卡片位置。
+当前公测版为 [10.0.1-beta.1](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/beta/zhinengx-unified/ZhiNengX.user.js)。自上轮公测以来的改动见 [CHANGELOG](../CHANGELOG.md#1001-beta1---2026-12-07)。
+
+1. 在此目录执行 `npm ci` 和 `npm run build`，再运行 `node serve.cjs`，用 Tampermonkey 打开 [本机安装入口](http://127.0.0.1:18767/ZhiNengX.user.js)。服务仅监听本机，可用 Ctrl+C 关闭。
+2. 从旧脚本升级时，启用当前脚本后停用旧的美化、导出和调试条目，再刷新知能行。源码保留旧美化设置和位置的存储键，复用行为已在离线夹具验证。
+   开发产物的安装名以 `[DEV]` 开头。在同一个浏览器配置中调试时，先停用已装的其他知能行脚本，避免重复监听和按钮。
 3. 可直接点击「导出报告」。若提示某科资料尚未获取，从数据大屏切到该科并刷新。
 4. 回退时停用当前脚本，重新启用原来的美化和导出脚本，再刷新页面。
 
 ## 本地调试与回归
 
-修改单文件后，重新打开本机安装入口，确认安装并刷新模块页。需要保存即刷新时，可在油猴另建 DEV 存根，沿用交付文件的两个 `@match`、`@run-at document-start` 和 `@grant none`，用 `@require file:///.../zhinengx-unified/ZhiNengX.user.js` 指向本地绝对路径。开启扩展的「允许访问文件网址」，仅启用该存根进行调试。存根的 `@name` 以 `[DEV]` 开头时，`develop` 的开发源码会显示底栏水印。首屏时序验收使用直接安装。
+运行 `npm run watch` 后按 [调试存根说明](../docs/DEVELOPMENT_WORKFLOW.md)配置 `@require file://`，指向 `dist/ZhiNengX.user.js`。保存模块后刷新网页。首屏时序验收使用本机入口直接安装产物。
 
-`startExporter()` 在 HTTPS 页面启动时注册 fetch 和 XHR 监听。`onDomReady()` 安排两个模块各自的界面初始化。`mountBeautifier()` 保留美化功能自身的事件与设置。`copyText()` 统一提供原生剪贴板、隐藏文本框兼容复制、手动复制弹窗。
-
-用 Node.js、Git、本机 Chrome 和 Playwright Core 运行 `node regression.cjs`。可用 `NODE_PATH` 指向包含 playwright-core 的 node_modules。本机 PowerShell 可在此目录执行：
+用 `.node-version` 指定的 Node.js、本机 Chrome 和包含基线提交 `ab81e2b` 的完整 Git 检出运行回归：
 
 ```powershell
-$env:NODE_PATH = "$env:USERPROFILE/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules"
-node regression.cjs
+npm ci
+npm test
 ```
 
-在包含基线提交 `ab81e2b` 的完整 Git 检出中，从 `zhinengx-unified` 目录执行上述命令。测试输入为仓库内的 `fixtures/choice.html`、`fixtures/blank.html`、`fixtures/profile.json` 和 `dev_resources/copy-solution-test.html`。两版读取同一组合成题卡和进度数据。Chrome 使用临时配置，页面请求由测试拦截，退出码 0 表示整套通过。
+整包回归读取 `dist/ZhiNengX.user.js`，局部回归直接打包对应模块。浏览器使用临时配置和仓库夹具。若要测试已经生成的 Beta 或正式版，先在 `dist` 生成对应渠道文件，再执行 `npm run test:built`。
+
+## 源码与数据流
+
+| 位置 | 负责内容 |
+| --- | --- |
+| [启动入口](src/index.js) | 组织初始化及功能挂载 |
+| [功能模块](src/features/) | 快捷键、主题、复制、反馈、倒计时、设置、报告与图表 |
+| [站点适配](src/site/) | 训练页面识别、题卡工具栏和深色模式适配 |
+| [公共模块](src/shared/) | 设置、剪贴板和 DOM 就绪 |
+| [学习进度](src/features/learning-progress/index.js) | HTTPS 页面同步注册 Fetch/XHR 监听，导出与图表读取共享数据 |
+| [构建器](build.mjs) | 按 DEV、公测或正式渠道生成单文件和脚本头 |
+
+## 10.0.1-dev.1.3 · 单题计时与动态数字键
+
+- **修复**　真实做题页的单题计时恢复红色加粗，剩余不足三分钟时加红光。按当前题屏幕顺序生成数字键提示与映射，站点原生的「我没有思路」选项也参与编号。编号 1–9 可直接按键，编号 10 及以上先按 `0`、输入编号、再按 `Enter`。
+- **已知问题**　暂无新增已知问题。真实做题页已核对五个键帽和计时红色加粗。三分钟阈值和数字键实际选中结果由本机 Chrome 离线用例验证。
+
+## 10.0.1-dev.1.1 · 功能模块与单文件构建
+
+- **优化**　复制、快捷键、主题、壁纸、音效、彩带、看板娘、倒计时、导出和大屏等独立维护，esbuild 输出一个安装文件。仓库新增 GitHub Actions 构建与发布配置。
+- **修复**　保留大屏切科刷新修复。收到目标科目的新响应才显示已刷新，失败时注明仍在使用的缓存与时间。
+- **已知问题**　单题倒计时有本地浏览器样式回归反馈，见[问题记录](../docs/ROADMAP_AND_ISSUES.md#已知问题)。2026-12-07 复跑当前 DEV 的 Chrome 离线回归通过。真实账号、模块化 GitHub 发布和脚本管理器原位升级待验证。
+
+## 10.0.0-dev.4.14 · 美化设置与反馈开关
+
+- **新增**　在「美化设置」中分别控制彩带特效和操作音效，开关即时生效并保存。旧设置默认启用这两项，关闭彩带后刷新页面时跳过彩带库请求。
+- **优化**　美化弹窗改用 iOS 风格的分组开关，将壁纸和看板娘放在「外观」，将彩带和音效放在「反馈」。支持深色和窄屏布局，以及按 Esc 或点击遮罩关闭。
+- **已知问题**　暂无已知问题。
+
+## 10.0.0-dev.4.13 · 题解关闭提示
+
+- **修复**　电脑端题解的「关闭」按钮获得焦点时，仍显示 `(Enter)`，回车沿用原站的按钮行为。焦点移到其他控件或「关闭」禁用时清除该提示。
+- **已知问题**　暂无已知问题。
+
+## 10.0.0-dev.4.12 · 关闭题解后继续
+
+- **修复**　答题后用回车关闭题解时，如果原站把焦点还给「查看题解」，下一次回车触发同一题明确可用的「继续」「下一题」或「下一步」。主动移动焦点后由当前控件接收回车。
+- **已知问题**　暂无已知问题。
+
+## 10.0.0-dev.4.11 · 训练入口与后台进度采集
+
+- **优化**　知能行可直接读取进度 Fetch 响应。助手在空闲任务里处理副本，打开报告或数据图表时复用正在采集的进度。
+- **优化**　首页自动开启看板娘时，等待训练入口可见、启用且未被遮挡，再启动资源加载。
+- **已知问题**　暂无已知问题。
+
+## 10.0.0-dev.4.10 · 首页加载与倒计时
+
+- **优化**　首页加载完成后再启动壁纸、礼花和已启用的看板娘。美化面板中的壁纸和看板娘开关立即响应。
+- **优化**　点击「数据图表」或恢复上一次切科刷新时才加载 ECharts。图表入口显示加载状态，失败后可点击「重试图表」。
+- **优化**　备考倒计时逐秒更新数值，复用当前卡片节点。做题页只监听顶栏计时变化，低于 3 分钟时显示红光预警。
+- **已知问题**　暂无已知问题。真实账号的训练计时尚未实测。
 
 ## 10.0.0-beta.4
 
@@ -79,7 +131,7 @@ node regression.cjs
 - **修复**　训练页复制题目保留题干正文旁的 `problem.figure`、选项正文旁的 `problem.images[choice + index]` 及正文内图片。无配图时的并列空 img 正常跳过，正文内缺图仍明确报错。题干及选项的公式、视觉顺序不变，收藏及操作控件不混入。
 - **修复**　解析弹窗复制保留 `#solution` 旁的 `figure_for_solution` 配图，兼容本次源码中的两种解析图类名，跳过已确认结构的并列空占位。
 - **优化**　新增完全合成的站点结构夹具，覆盖纯图选项、有图 / 无图、正文与并列配图共存、TeX / MathML / AsciiMath / 块公式、颠倒的 DOM 与视觉顺序、明暗模式、中文及三级剪贴板。复制前后真实题卡 DOM 一致。构建及独立审查分别执行完整 `node regression.cjs`，均通过。
-- **已知问题**　本阶段离线回归范围内暂无新问题。真实站点与原目标粘贴应用尚未实测。题号诊断、复习计划和扩展画像的 [分阶段实施基线](spec_baseline.md) 已归档。
+- **已知问题**　本阶段离线回归范围内暂无新问题。真实站点与原目标粘贴应用尚未实测。当时计划继续分阶段探索，当前题号诊断已暂停。见[历史计划](spec_baseline.md)和[当前路线图](../docs/ROADMAP_AND_ISSUES.md)。
 
 ## 10.0.0-dev.3.2 本地验证
 

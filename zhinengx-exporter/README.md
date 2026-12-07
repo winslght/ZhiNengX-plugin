@@ -9,18 +9,20 @@
 
 ---
 
+该独立脚本保留为回退入口。日常安装见[合并版指南](../README.md#安装)。
+
 ## 📦 安装
 
 | 渠道 | 说明 | 安装链接 |
 | :--- | :--- | :--- |
-| **稳定版** (`main`) | 只含已验收的改动 | [安装稳定版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/main/zhinengx-exporter/zhinengx_exporter.user.js) |
-| **公测版** (`beta`) | 提前体验新功能，可能含未实机回归的改动 | [安装公测版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/beta/zhinengx-exporter/zhinengx_exporter.user.js) |
+| **回退入口** (`main`) | 独立导出脚本，版本头仍为 Beta | [安装回退脚本](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/main/zhinengx-exporter/zhinengx_exporter.user.js) |
+| **公测版** (`beta`) | 独立版历史公测渠道 | [安装公测版](https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/beta/zhinengx-exporter/zhinengx_exporter.user.js) |
 
 1. 先安装 [Tampermonkey](https://www.tampermonkey.net/)（Violentmonkey 亦可）。
 2. 点击上表链接完成安装。
-3. 打开知能行官网（`app.bestzixue.com` 或 `zhinengxing.com`），顶部导航栏会出现 **`导出报告`** 入口。
+3. 打开知能行数学（`https://app.bestzixue.com/`），顶部导航栏会出现 **`导出报告`** 入口。
 
-> 版本号以脚本头部 `@version` 与 [CHANGELOG](../CHANGELOG.md) 顶部条目为准。两个渠道**请只启用其一**。
+> 此独立脚本的版本以对应安装文件的 `@version` 为准。两个渠道**请只启用其一**。
 
 ---
 

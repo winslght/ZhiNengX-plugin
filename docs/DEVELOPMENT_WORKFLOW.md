@@ -1,53 +1,56 @@
-# 🛠️ ZhiNengX 本地开发调试与规范化发版 SOP
+# ZhiNengX 本地调试与发版
 
-本文档详细介绍了如何使用 **Tampermonkey 本地 `file://` 直加载机制** 实现 **0 次 Git Push 免频繁提交秒级调试**，以及如何规范地进行语义化版本发布。
+此页是 Unified 调试和封版的操作入口。分支、版本和 DEV 保存规则见[分支规范](GIT_FLOW_SPECIFICATION.md)。
 
----
+## 本地开发
 
-## ⚡ 1. 油猴本地 `file://` 免 Push 秒级调试 (极速开发配置)
+在仓库根目录执行以下命令。Node.js 版本见 [`.node-version`](../zhinengx-unified/.node-version)。
 
-通过此机制，在 IDE (如 VSCode) 中修改脚本代码并按 `Ctrl + S` 保存后，无需运行任何 Git 操作，直接刷新浏览器页面即可实时预览最新代码效果。
+```powershell
+cd zhinengx-unified
+npm ci
+npm run watch
+```
 
-### 步骤 A：开启 Tampermonkey 权限
-1. 打开 Chrome / Edge / Firefox 的扩展程序管理页面 (`chrome://extensions/`)。
-2. 找到 **Tampermonkey (油猴)** 插件，点击 **“详细信息” (Details)**。
-3. 勾选 **“允许访问文件网址” (Allow access to file URLs)**。
-
-### 步骤 B：在 Tampermonkey 中安装本地开发存根脚本
-1. 点击油猴图标 -> **添加新脚本**。
-2. 将以下 5 行存根代码复制并保存：
+在修改 `src/` 或 `dev-build.json` 后，watch 会更新 `dist/ZhiNengX.user.js`。本地存根沿用安装文件的匹配域名与注入时机。把下面的文件 URL 换为实际绝对路径，路径内的空格写成 `%20`。
 
 ```javascript
 // ==UserScript==
-// @name         [DEV] 知能行美化助手 (本地开发调试)
+// @name         [DEV] 知能行合并版本地调试
 // @namespace    http://tampermonkey.net/
-// @version      8.1.0.dev
-// @description  本地秒级调试存根脚本 - 无需 Push，IDE 保存即刷新生效
-// @match        *://*.bestzixue.com/*
-// @match        *://*.zhinengxing.com/*
-// @require      file:///path/to/your/ZhiNengX/zhinengx-beautifier/zhinengx_beautifier.user.js
+// @version      1
+// @match        https://app.bestzixue.com/*
+// @run-at       document-start
+// @grant        none
+// @require      file:///path/to/ZhiNengX/zhinengx-unified/dist/ZhiNengX.user.js
 // ==/UserScript==
 ```
 
-> 💡 **提示**：如果在关闭生产版插件的同时开启此 `[DEV]` 存根脚本，你对 `zhinengx-beautifier/zhinengx_beautifier.user.js` 的任何代码修改，在浏览器刷新后均能秒级生效！
+给 Tampermonkey 开启「允许访问文件网址」，在调试时仅启用当前存根。底栏从构建文件读取 DEV 版本和保存时间。也可以执行 `npm run build` 和 `node serve.cjs`，在 [本机安装入口](http://127.0.0.1:18767/ZhiNengX.user.js) 直接安装。检查首屏注入时机时使用直接安装。
 
----
+### 验证与保存
 
-## 🌿 2. 分支流转
+从 `zhinengx-unified` 执行 `npm test` 构建 DEV 并运行本机 Chrome 离线回归。记录浏览器直接安装、真实账号或脚本管理器验证的实际结果。按 [DEV 保存规则](GIT_FLOW_SPECIFICATION.md#dev-保存)提交、打标签并推送。
 
-| 版本 | 开发 | 公测 | 正式发布 |
-| --- | --- | --- | --- |
-| 合并版 | `develop` | `beta` | `main` |
+## 封版与发版
 
-功能与修复在 `develop` 提交。验证后合入 `beta`，在 `beta` 封版。公测通过后，把已验收的提交合入 `main`，在 `main` 封正式版。线上急修走同一条路径。
+以下步骤对应本地 `develop` 的模块化工作流。当前远端发行和公测状态见[路线图](ROADMAP_AND_ISSUES.md)。
 
----
+1. 核对工作区和暂存区，确认已验收的来源提交。公测的目标分支为 `beta`，正式发布为 `main`。从仓库根目录合并，替换下方占位符。旧安装文件发生冲突时，用本次封版的构建产物解决。
 
-## 🚀 3. 发版步骤
+   ```text
+   git switch <目标分支>
+   git merge --no-ff --no-commit <已验收的来源提交>
+   ```
+2. 从 `zhinengx-unified` 执行 `npm ci`，再用对应命令生成候选。默认分支已包含构建工作流后，也可以在 GitHub Actions 的 **Build Unified userscript** 选择对应分支和渠道，填入版本号，下载验收后的 Artifact。
 
-1. 确认本次发布范围和已经验收的来源提交。公测来源是对应开发分支，正式版来源是对应公测分支。
-2. 切到目标分支并合入该提交。只更新本次发布涉及的脚本 `@version` 与 `CHANGELOG.md`。合并版发布时将 `DEV_BUILD` 置为 `null`。
-3. 在目标分支复测，用双语信息提交封版改动，为封版提交打对应版本标签。正式版如需归档，在发布前从 `main` 保存快照。
-4. 发布目标分支、对应标签和本次发行资产。发版分支上的版本号与封版改动留在对应发布渠道，DEV 版本和调试配置留在开发分支。
+   | 渠道 | 本地构建示例 |
+   | --- | --- |
+   | `beta` | `npm run build -- --channel beta --version 10.0.1-beta.1` |
+   | `main` | `npm run build -- --channel stable --version 10.0.1` |
 
-具体合并示例见 [Git 分支与版本流转规范](GIT_FLOW_SPECIFICATION.md)。
+3. 对候选执行 `node --check dist/ZhiNengX.user.js` 和 `npm run test:built`，并在浏览器验收安装、旧版升级和首屏采集。把验收后的 `dist/ZhiNengX.user.js` 复制到该目录的 `ZhiNengX.user.js`，连同 `CHANGELOG.md` 提交。生成的文件头保留正式安装身份，更新地址指向当前渠道原有的 Raw 路径。发布构建会清除 DEV 元数据。
+4. 给封版提交打版本标签，先推送封版分支，再推送标签。**原 Raw 安装地址在分支推送时立即更新，候选须在推送前验收。** [分支构建工作流](../.github/workflows/build-unified.yml)会按其路径过滤条件运行，重新构建并比对封版文件。
+5. [发布工作流](../.github/workflows/release-unified.yml)从标签检出，检查分支归属，复建并比对字节，然后跑回归、上传资产。Beta 标记为预发布。发布后分别核对远端标签、Raw 文件脚本头和 GitHub Release 的发布状态及资产。
+
+首次从模块化源码发布 Beta 时，默认分支可能还没有新的手动构建工作流，直接用第 2 步的本地命令即可。具体合并规范见 [Git 分支与版本流转](GIT_FLOW_SPECIFICATION.md)。

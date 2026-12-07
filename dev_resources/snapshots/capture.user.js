@@ -5,8 +5,7 @@
 // @description  把知能行的页面状态拍成离线快照（双视图 + 插件产物清单 + 公式真值表），支持自动连拍与一键导出合集，用于插件开发与回归测试
 // @author       winslght
 // @license      MIT
-// @match        *://*.bestzixue.com/*
-// @match        *://*.zhinengxing.com/*
+// @match        https://app.bestzixue.com/*
 // @noframes
 // @grant        none
 // @run-at       document-idle

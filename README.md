@@ -25,6 +25,8 @@
 
 ## 用户使用指南
 
+以下以正式版为准。DEV 与公测状态见[路线图](docs/ROADMAP_AND_ISSUES.md)。
+
 ### 训练与做题
 
 | 功能 | 如何使用 |
@@ -59,24 +61,24 @@
 | **导出报告** | 点击后等待提示「复制成功」，再将 Markdown 粘贴到笔记或保存为 `.md`。如果剪贴板写入受限，按照提示手动复制。 | 学习档案与时间、章节熟练度、概念／简单应用／综合技巧、重计算表现、错因、每日刷题和章节进步。 |
 | **数据图表** | 点击后在网页中打开「知能行数据全景图」。查看各科数据状态，可点「刷新数据」或「跳转并刷新」。在章节进步图下点「查看明细」可展开表格。 | 章节熟练度矩阵、能力雷达、今日／本周／上周章节变化，以及综合刷题、纯综测的题量与正确率和辅导题量。 |
 
-报告显示数据获取时间。缺少某科明细时，可在同一标签页切换到该科并刷新后再次导出。明细中的「—」表示尚未获取，`0%` 表示实际为零。图表加载失败时可再次点击「数据图表」重试。 [诊断报告样例](docs/diagnostic_report_sample.md)
+报告显示数据获取时间。缺少某科明细时，可在同一标签页切换到该科并刷新后再次导出。明细中的「—」表示尚未获取，`0%` 表示实际为零。图表加载失败时可再次点击「数据图表」重试。 [独立导出器历史报告样例](docs/diagnostic_report_sample.md)
 
 ## 项目架构
 
-脚本在浏览器的知能行页面运行，源码和本地回归位于同一目录。
+脚本在浏览器的知能行页面运行。各功能在 Unified 的 `src/` 中开发，esbuild 将它们打包成一个可安装的 `ZhiNengX.user.js`。
 
 | 部分 | 从输入到结果 | 代码与资料 |
 | --- | --- | --- |
-| 界面、快捷键与复制 | 识别训练、做题和弹窗 DOM → 注入主题与交互 → 提取题干、选项和解析 → 输出 Markdown 与 LaTeX。保持 `@grant none`，剪贴板依次使用浏览器 API、兼容复制和手动弹窗。 | [脚本源码](zhinengx-unified/ZhiNengX.user.js) · [复制功能设计](docs/FEAT_COPY_PROBLEM_MARKDOWN.md) |
+| 界面、快捷键与复制 | 识别训练、做题和弹窗 DOM → 注入主题与交互 → 提取题干、选项和解析 → 输出 Markdown 与 LaTeX。保持 `@grant none`，剪贴板依次使用浏览器 API、兼容复制和手动弹窗。 | [功能入口](zhinengx-unified/src/index.js) · [复制功能设计](docs/FEAT_COPY_PROBLEM_MARKDOWN.md) |
 | 学习报告与图表 | 读取登录页面的学习进度响应，必要时主动获取 → 识别考纲并聚合数据 → 生成 Markdown 或在页面绘制 ECharts。 | [实现与回归](zhinengx-unified/README.md) |
-| 开发与验证 | 本地调试存根加载工作区脚本，复制回归夹具验证关键行为，快照工具保留页面状态用于复现。 | [调试资源](dev_resources/README.md) · [快照工具用法](dev_resources/snapshots/README.md) |
+| 开发与验证 | 本地调试存根加载即时构建的单文件，工作流定义了发行资产的 GitHub Actions 构建与验证，快照工具保留页面状态用于复现。 | [本地调试与回归](zhinengx-unified/README.md#本地调试与回归) · [快照工具用法](dev_resources/snapshots/README.md) |
 | 文档与归档 | `docs/` 存放设计、规约和流程，`archive/` 保留历史脚本与第三方原型。 | [文档索引](docs/README.md) · [归档索引](archive/README.md) |
 
 ## 开发速览
 
-1. 克隆仓库，切到 `develop` 直接开发。开发入口为 `zhinengx-unified/ZhiNengX.user.js`。
-2. 按[本地调试 SOP](docs/DEVELOPMENT_WORKFLOW.md)配置 Tampermonkey 调试存根，让 `@require file://` 指向本机的源码。测试时只启用当前的调试脚本，保存后刷新页面即可，无需推送。
-3. 用 Node.js 对改动脚本运行 `node --check`。修改快捷键、题目复制、报告或图表后，可运行当前脚本的 [Chrome 离线回归](zhinengx-unified/README.md#本地调试与回归)。视觉问题可用快照保留原版与插件效果，再到真实页面检查浅色、深色与切题后的状态。
+1. 克隆仓库，切到 `develop`，在 `zhinengx-unified` 执行 `npm ci`。源码入口是 `src/index.js`。
+2. 运行 `npm run watch`，让 Tampermonkey 的 `@require file://` 指向本机的 `dist/ZhiNengX.user.js`。保持 watch 运行，保存源码后刷新页面。
+3. 运行 `npm test` 构建并执行 [Chrome 离线回归](zhinengx-unified/README.md#本地调试与回归)。封版使用 [分支构建与发布 SOP](docs/DEVELOPMENT_WORKFLOW.md#封版与发版)。
 4. 提交或开 PR 前，按[贡献指南](docs/CONTRIBUTING.md)记录复现步骤、改动效果和验证结果。
 
 详细流程见[本地开发与发版 SOP](docs/DEVELOPMENT_WORKFLOW.md)、[开发与回退 SOP](docs/GIT_DEVELOPMENT_SOP.md)和[分支及版本规范](docs/GIT_FLOW_SPECIFICATION.md)。从架构入手可先读[复制功能设计](docs/FEAT_COPY_PROBLEM_MARKDOWN.md)，再按[项目文档索引](docs/README.md)选择所需资料。

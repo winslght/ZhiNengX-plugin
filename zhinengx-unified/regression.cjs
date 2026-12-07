@@ -3,13 +3,20 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { chromium } = require('playwright-core');
+const { bundleFixture } = require('./browser-fixture.cjs');
 
 const root = path.join(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const baseline = file => execFileSync('git', ['show', 'ab81e2b:' + file], { cwd: root, encoding: 'utf8' });
 const beauty = baseline('zhinengx-beautifier/zhinengx_beautifier.user.js');
 const exporter = baseline('zhinengx-exporter/zhinengx_exporter.user.js');
-const unified = read('zhinengx-unified/ZhiNengX.user.js');
+const unified = read('zhinengx-unified/dist/ZhiNengX.user.js');
+const copyModule = bundleFixture(`
+    import { setupQuestionTools } from './src/site/question-tools.js';
+    import { createProblemCopy } from './src/features/problem-copy.js';
+    setupQuestionTools(createProblemCopy());
+`);
+const devBuild = require('./dev-build.json');
 const fixtureText = name => read('zhinengx-unified/fixtures/' + name);
 const profile = JSON.parse(fixtureText('profile.json'));
 const fixture = read('dev_resources/copy-solution-test.html');
@@ -18,10 +25,6 @@ const html = '<div id="root"><div class="MuiTabs-flexContainer"><button id="modu
 const outputs = {};
 
 async function verifySiblingFigures(browser) {
-    const start = unified.indexOf('function setupCopyProblemHandler()');
-    const end = unified.indexOf('// ==========================================', start);
-    const shared = unified.slice(unified.indexOf('function isDarkModeActive'), unified.indexOf('function onDomReady'));
-    const copyModule = shared + '\n' + unified.slice(start, end) + '\nsetupCopyProblemHandler();';
     const page = await browser.newPage();
     await page.route('**/*', route => {
         const url = route.request().url();
@@ -105,18 +108,19 @@ async function verifySiblingFigures(browser) {
 }
 
 async function verifyVersionBadge(browser) {
-    const devBuild = unified.match(/const DEV_BUILD = \{ version: '([^']+)', modifiedAt: '([^']+)' \};/);
-    const releaseSource = devBuild ? unified.replace(devBuild[0], 'const DEV_BUILD = null;') : unified;
+    const { buildUserscript } = await import('./build.mjs');
+    const { outputFiles: [release] } = await buildUserscript({ channel: 'beta', version: '10.0.1-beta.1' });
+    const { outputFiles: [development] } = await buildUserscript();
     const cases = [
-        { source: unified, script: undefined },
-        { source: unified, script: { name: '知能行考研数学-增强插件', version: '10.0.0-beta.2' } },
-        { source: releaseSource, script: { name: '[DEV] 知能行本地调试', version: '10.0.0-dev.1.1' } },
+        { source: development.text, script: undefined },
+        { source: development.text, script: { name: '知能行考研数学-增强插件', version: '10.0.0-beta.2' } },
+        { source: release.text, script: { name: '[DEV] 知能行本地调试', version: '10.0.0-dev.1.1' } },
+        {
+            source: development.text,
+            script: { name: '[DEV] 知能行合体助手（本地调试）', version: '8.4.1-dev.1.5' },
+            badge: [devBuild.version, devBuild.modifiedAt]
+        }
     ];
-    if (devBuild) cases.push({
-        source: unified,
-        script: { name: '[DEV] 知能行合体助手（本地调试）', version: '8.4.1-dev.1.5' },
-        badge: [devBuild[1], devBuild[2]],
-    });
 
     const page = await browser.newPage();
     await page.route('**/*', route => route.request().url() === origin + '/' ?
@@ -213,10 +217,8 @@ async function run(browser, variant) {
     await page.waitForFunction(()=>!!document.querySelector('#live2d-fa-css, #live2d-widget-script'));
     await pet.uncheck();
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('znx_beautifier_settings')).showWaifu),false);
-    await page.evaluate(()=>{
-        const modal=document.getElementById('znx-toggle-waifu').closest('div[id*="modal"]');
-        if(modal) modal.remove();
-    });
+    await page.locator('#znx-settings-close-btn').click();
+    await page.locator('#znx-settings-modal').waitFor({state:'detached'});
     console.log(variant,'pet control, resource request and persisted setting OK');
     const card = page.locator('#znx-time-manager');
     const pos = () => page.evaluate(() => JSON.parse(localStorage.getItem('znx_countdown_card_pos')));
@@ -268,14 +270,14 @@ async function run(browser, variant) {
     await context.close();
 
     // Use the repository's full copy-module fixture in isolation, including its modal/error paths.
-    const moduleSource = combined ? unified : beauty;
-    const start = moduleSource.indexOf('function setupCopyProblemHandler()');
-    const end = moduleSource.indexOf('// ==========================================',start);
-    const shared = combined ? unified.slice(unified.indexOf('function isDarkModeActive'),unified.indexOf('function onDomReady')) :
-        beauty.slice(beauty.indexOf('function isDarkModeActive'),beauty.indexOf('// ===',beauty.indexOf('function isDarkModeActive')));
+    const start = beauty.indexOf('function setupCopyProblemHandler()');
+    const end = beauty.indexOf('// ==========================================',start);
+    const darkModeStart = beauty.indexOf('function isDarkModeActive');
+    const shared = beauty.slice(darkModeStart, beauty.indexOf('// ===', darkModeStart));
+    const body = combined ? copyModule : shared + '\n' + beauty.slice(start, end) + '\nsetupCopyProblemHandler();';
     const cp = await browser.newPage();
     await cp.route('**/*',r=>r.fulfill(r.request().url().endsWith('/copy-module.js') ?
-        {contentType:'text/javascript',body:shared+'\n'+moduleSource.slice(start,end)+'\nsetupCopyProblemHandler();'} :
+        {contentType:'text/javascript',body} :
         {contentType:'text/html;charset=utf-8',body:fixture}));
     for (const dark of [false,true]) {
         await cp.goto(origin);
@@ -386,49 +388,313 @@ async function run(browser, variant) {
 }
 const chartStub = 'window.chartData={};window.chartOptions={};window.echarts={getInstanceByDom:()=>null,init:el=>({getWidth:()=>el.clientWidth,getHeight:()=>el.clientHeight,setOption:opt=>{const id=el.dataset.znxProgressPlot||el.id;chartData[id]=opt.series;chartOptions[id]=opt},dispose(){}})};';
 
-async function verifyChartRetry(browser) {
+async function verifyBeautifySettings(browser) {
+    const page = await browser.newPage({viewport:{width:320,height:480}});
+    page.setDefaultTimeout(6000);
+    let requests = 0;
+    let downloadGate;
+    await page.route('**/*', async route => {
+        const url = route.request().url();
+        if (url.includes('/canvas-confetti@')) {
+            requests++;
+            if (downloadGate) await downloadGate;
+            return route.fulfill({
+                contentType:'text/javascript',
+                body:'window.confetti = () => { window.feedbackProbe.confettiCalls++; };'
+            });
+        }
+        if (url === origin + '/') {
+            return route.fulfill({contentType:'text/html;charset=utf-8', body:html +
+                '<button id="feedback-normal">普通操作</button><button id="feedback-success">我做对了</button>' +
+                '<span id="feedback-error" hidden>答案错误</span>'});
+        }
+        return route.abort();
+    });
+    function seedFeedbackFixture() {
+        const storageKey = 'znx_beautifier_settings';
+        if (!localStorage.getItem(storageKey)) {
+            localStorage.setItem(storageKey, '{"showWaifu":false,"showWallpaper":false}');
+        }
+        window.feedbackProbe = { contexts:0, sounds:[], confettiCalls:0 };
+        const ignore = () => {};
+        window.AudioContext = class {
+            constructor() {
+                this.currentTime = 0;
+                this.destination = {};
+                this.state = 'running';
+                window.feedbackProbe.contexts++;
+            }
+            createOscillator() {
+                return {
+                    frequency:{ setValueAtTime:ignore, exponentialRampToValueAtTime:ignore },
+                    connect:ignore, start:ignore, stop:time => window.feedbackProbe.sounds.push(time)
+                };
+            }
+            createGain() {
+                return { gain:{ setValueAtTime:ignore, exponentialRampToValueAtTime:ignore, linearRampToValueAtTime:ignore }, connect:ignore };
+            }
+        };
+    }
+    await page.addInitScript({content:`(${seedFeedbackFixture})();\n${unified}`});
+
+    const trigger = page.locator('#modulePageTabs美化');
+    const dialog = page.getByRole('dialog', {name:'美化设置'});
+    const close = dialog.getByRole('button', {name:'关闭',exact:true});
+    const wallpaper = dialog.getByRole('switch', {name:'壁纸'});
+    const waifu = dialog.getByRole('switch', {name:'看板娘'});
+    const confetti = dialog.getByRole('switch', {name:'彩带特效'});
+    const audio = dialog.getByRole('switch', {name:'操作音效'});
+    const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('znx_beautifier_settings')));
+    const feedback = () => page.evaluate(() => window.feedbackProbe);
+    const expectClosed = async () => {
+        await dialog.waitFor({state:'detached'});
+        assert.equal(await trigger.evaluate(button => button === document.activeElement),true);
+    };
+    const success = page.locator('#feedback-success');
+    const normal = page.locator('#feedback-normal');
+    const errorState = hidden => page.locator('#feedback-error').evaluate((node, value) => { node.hidden = value; }, hidden);
+    let releaseDownload;
+    try {
+        await page.goto(origin);
+        await page.waitForFunction(() => typeof window.confetti === 'function');
+        assert.equal(requests,1,'existing settings default to enabled feedback');
+        await trigger.focus();
+        await page.keyboard.press('Enter');
+        await dialog.waitFor();
+        assert.equal(await close.evaluate(button => button === document.activeElement),true);
+        await page.keyboard.press('Tab');
+        assert.equal(await wallpaper.evaluate(input => input === document.activeElement),true);
+        assert.equal(await dialog.getByRole('group',{name:'外观'}).getByRole('switch').count(),2);
+        assert.equal(await dialog.getByRole('group',{name:'反馈'}).getByRole('switch').count(),2);
+        assert.equal(await wallpaper.isChecked(),false);
+        assert.equal(await waifu.isChecked(),false);
+        assert.equal(await confetti.isChecked(),true);
+        assert.equal(await audio.isChecked(),true);
+        const bounds = await dialog.boundingBox();
+        assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320 && bounds.y >= 0 && bounds.y + bounds.height <= 480);
+        const color = () => dialog.evaluate(element => getComputedStyle(element).backgroundColor);
+        assert.equal(await color(),'rgb(241, 243, 246)');
+        await page.evaluate(() => document.documentElement.setAttribute('data-darkreader-scheme','dark'));
+        assert.equal(await color(),'rgb(26, 32, 41)');
+        await page.mouse.click(bounds.x + 3, bounds.y + 3);
+        await dialog.locator('.znx-settings-panel').click({position:{x:100,y:8}});
+        assert.equal(await dialog.isVisible(),true,'panel padding must not act as the backdrop');
+        await wallpaper.check();
+        assert.match(await page.locator('#znx-anime-bg').evaluate(el => el.style.backgroundImage),/t\.alcy\.cc/);
+        await wallpaper.uncheck();
+        await confetti.uncheck();
+        await audio.focus();
+        await page.keyboard.press('Space');
+        assert.deepEqual(await state(),{showWaifu:false,showWallpaper:false,showConfetti:false,playSound:false});
+        await page.keyboard.press('Escape');
+        await expectClosed();
+        await trigger.click();
+        await page.mouse.click(2,2);
+        await expectClosed();
+
+        await page.setViewportSize({width:1024,height:720});
+        await page.reload();
+        await page.waitForFunction(() => document.getElementById('znx-anime-bg')?.style.display === 'none');
+        assert.equal(requests,1,'disabled confetti must not request the CDN on reload');
+        assert.equal(await page.locator('#confetti-script').count(),0);
+        await success.click();
+        assert.deepEqual(await feedback(),{contexts:0,sounds:[],confettiCalls:0});
+        await trigger.click();
+        assert.equal(await confetti.isChecked(),false);
+        assert.equal(await audio.isChecked(),false);
+        downloadGate = new Promise(resolve => { releaseDownload = resolve; });
+        const download = page.waitForRequest(request => request.url().includes('/canvas-confetti@'));
+        await confetti.check();
+        await download;
+        await confetti.uncheck();
+        await confetti.check();
+        releaseDownload();
+        await page.waitForFunction(() => typeof window.confetti === 'function');
+        assert.equal(requests,2,'re-enabling while the script is loading must reuse the request');
+        await close.click();
+        await expectClosed();
+        await normal.click();
+        await errorState(false);
+        await success.click();
+        assert.deepEqual(await feedback(),{contexts:0,sounds:[],confettiCalls:0});
+        await errorState(true);
+        await success.click();
+        assert.deepEqual(await feedback(),{contexts:0,sounds:[],confettiCalls:1});
+
+        await trigger.click();
+        await confetti.uncheck();
+        await audio.check();
+        await page.keyboard.press('Escape');
+        await expectClosed();
+        await normal.click();
+        await success.click();
+        assert.deepEqual(await feedback(),{contexts:1,sounds:[.1,.1,.5],confettiCalls:1});
+        assert.deepEqual(await state(),{showWaifu:false,showWallpaper:false,showConfetti:false,playSound:true});
+        await page.evaluate(() => {
+            document.body.insertAdjacentHTML('beforeend',
+                '<div id="waifu" style="bottom:0"><div id="waifu-tool"><button id="waifu-tool-quit">关闭</button></div></div>');
+            document.getElementById('waifu-tool-quit').click();
+        });
+        await page.waitForFunction(() => document.getElementById('waifu').style.display === 'none');
+        assert.equal((await state()).showWaifu,false,'a late widget must still close when the setting is already disabled');
+        console.log('Beautify settings, narrow/dark dialog, native focus, independent feedback and late widget dismissal OK');
+    } finally {
+        releaseDownload?.();
+        await page.close();
+    }
+}
+
+async function verifyStartupAndChartRetry(browser) {
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
     const pending = [];
+    let profileRequests = 0;
+    let releaseInitialImage;
+    const initialImage = new Promise(resolve => { releaseInitialImage = resolve; });
     await page.route('**/*', async route => {
         const url = route.request().url();
         if (url.includes('/echarts@')) {
             pending.push(route);
+        } else if (url.includes('/canvas-confetti@')) {
+            await route.fulfill({contentType:'text/javascript', body:'window.confetti = () => {};'});
         } else if (url === origin + '/') {
             await route.fulfill({contentType:'text/html;charset=utf-8', body:
-                '<script>fetch("/getUserProfileDiagramLast")</script>' + html});
+                '<script>fetch("/getUserProfileDiagramLast").then(response => response.json()).then(data => {' +
+                'window.siteReceivedProgress = Boolean(data.status);' +
+                '})</script><img src="/initial-image.png">' +
+                html.replace('</button></div></div>', '</button>' +
+                    '<button id="modulePageTabs训练" aria-selected="true">训练</button></div>' +
+                    '<div id="bottomButton"><div class="MuiButtonGroup-root"><button disabled>继续测试</button></div></div></div>')});
+        } else if (url === origin + '/initial-image.png') {
+            releaseInitialImage(route);
         } else if (url === origin + '/getUserProfileDiagramLast') {
+            profileRequests++;
             await route.fulfill({json:profile});
         } else {
             await route.abort();
         }
     });
+    await page.addInitScript(() => {
+        const nativeClone = Response.prototype.clone;
+        Response.prototype.clone = function () {
+            const copy = nativeClone.call(this);
+            if (this.url.endsWith('/getUserProfileDiagramLast')) {
+                const ready = new Promise(resolve => { window.releaseProgressClone = resolve; });
+                const read = copy.json.bind(copy);
+                copy.json = async () => {
+                    await ready;
+                    return read();
+                };
+            }
+            return copy;
+        };
+    });
     await page.addInitScript({content:unified});
-    const firstRequest = page.waitForEvent('request', r => r.url().includes('/echarts@'));
     await page.goto(origin, {waitUntil:'domcontentloaded'});
-    await firstRequest;
+    const initialImageRoute = await initialImage;
+    await page.waitForFunction(() => window.siteReceivedProgress && window.releaseProgressClone);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('znx-exporter-session')), null,
+        'the host must receive and read its response while capture is still blocked');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: { writeText: async report => { window.capturedReport = report; } }
+    }));
+    const exportReport = page.locator('#modulePageTabs导出');
+    await exportReport.click();
+    assert.equal(await exportReport.isDisabled(), true);
+    await page.evaluate(() => window.releaseProgressClone());
     await page.waitForFunction(()=>!!sessionStorage.getItem('znx-exporter-session'));
+    await page.waitForFunction(() => window.capturedReport?.includes('导出报告'));
+    assert.equal(profileRequests, 1, 'the report must reuse the pending captured response');
     const charts = page.locator('#modulePageTabs图表');
+    await charts.waitFor();
+    assert.equal(await page.locator('#znx-anime-bg').evaluate(el => getComputedStyle(el).backgroundImage), 'none');
+    assert.equal(await page.locator('#confetti-script, #live2d-fa-css, #live2d-widget-script').count(), 0);
+    await initialImageRoute.abort();
+    await page.waitForLoadState('load');
+    await page.waitForFunction(() => document.querySelector('#confetti-script') &&
+        getComputedStyle(document.querySelector('#znx-anime-bg')).backgroundImage.includes('t.alcy.cc'));
+    assert.equal(await page.locator('#live2d-fa-css, #live2d-widget-script').count(), 0);
+    const trainingEntry = page.getByRole('button', {name:'继续测试'});
+    await trainingEntry.evaluate(async button => {
+        const cover = document.createElement('div');
+        cover.id = 'test-training-cover';
+        cover.style.cssText = 'position:fixed;inset:0;z-index:99999';
+        document.body.append(cover);
+        button.disabled = false;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    assert.equal(await page.locator('#live2d-fa-css, #live2d-widget-script').count(), 0,
+        'a covered training button must not start the widget');
+    await page.locator('#test-training-cover').evaluate(cover => cover.remove());
+    await page.locator('#live2d-fa-css').waitFor({state:'attached'});
+    assert.equal(await page.locator('#echarts-lib').count(), 0);
+    assert.equal(pending.length, 0, 'homepage must not request ECharts');
+    const firstRequest = page.waitForEvent('request', r => r.url().includes('/echarts@'));
     await charts.click();
-    const failure = page.waitForEvent('dialog');
+    await firstRequest;
+    assert.match(await charts.textContent(), /图表加载中/);
     await pending[0].abort();
-    const notice = await failure;
-    assert.match(notice.message(), /加载失败/);
-    await notice.dismiss();
+    await charts.getByText('重试图表').waitFor();
     assert.equal(await page.locator('#echarts-lib').count(),0);
     const retry = page.waitForEvent('request', r => r.url().includes('/echarts@'));
     await charts.click();
     await retry;
     await charts.click();
     assert.equal(pending.length,2);
+    await page.locator('.MuiTabs-flexContainer').evaluate(tabList => {
+        const replacement = tabList.cloneNode(false);
+        replacement.append(tabList.querySelector('#modulePageTabs历史').cloneNode(true));
+        tabList.replaceWith(replacement);
+    });
     await pending[1].fulfill({contentType:'text/javascript',body:chartStub});
+    await page.waitForFunction(() => !!window.echarts);
+    assert.equal(await page.locator('#znx-dashboard-modal').count(), 0, 'a detached tab must not open the dashboard');
+    await charts.click();
     await page.locator('#znx-dashboard-modal').waitFor();
     await page.waitForFunction(()=>window.chartData?.today);
     await page.getByRole('button',{name:/关闭大屏/}).click();
     await charts.click();
     await page.locator('#znx-dashboard-modal').waitFor();
     assert.equal(pending.length,2);
-    console.log('Chart preload failure, concurrent retry, reopen: 2 requests OK');
+    await page.getByRole('button',{name:/关闭大屏/}).click();
+
+    const seconds = await page.locator('#znx-time-manager [data-znx-countdown-value]').nth(2).elementHandle();
+    const firstValue = await seconds.textContent();
+    await page.waitForFunction(({node, firstValue}) => node.isConnected && node.textContent !== firstValue,
+        {node:seconds, firstValue});
+
+    await page.locator('#root').evaluate(root => root.insertAdjacentHTML('afterbegin',
+        '<header class="MuiAppBar-root"><span id="other-time">2:59</span></header><div><div>测试</div><div id="timer">3:00</div></div>'));
+    assert.equal(await page.locator('.znx-topbar-timer').count(), 0, 'homepage timers are not scanned');
+    await page.locator('#root').evaluate(root => root.insertAdjacentHTML('beforeend',
+        '<section id="timer-test-question" class="jumbotron"><input type="text"></section>'));
+    const timer = page.locator('#root #timer');
+    await page.locator('#timer.znx-topbar-timer').waitFor();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#timer')).color === 'rgb(255, 51, 68)');
+    assert.deepEqual(await timer.evaluate(el => [getComputedStyle(el).color, getComputedStyle(el).fontWeight]),
+        ['rgb(255, 51, 68)', '900']);
+    assert.equal(await page.locator('.znx-timer-warning-glow').count(), 0);
+    await timer.evaluate(el => { el.firstChild.data = '2:59'; });
+    await page.locator('#timer.znx-timer-warning-glow').waitFor();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#timer')).textShadow.includes('rgb(255, 0, 51)'));
+    assert.equal(await page.locator('#other-time.znx-topbar-timer').count(), 0);
+    await timer.evaluate(el => {
+        const next = document.createElement('div');
+        next.id = el.id;
+        next.innerHTML = '<span>4:00</span>';
+        el.replaceWith(next);
+    });
+    await page.locator('#timer.znx-topbar-timer:not(.znx-timer-warning-glow)').waitFor();
+    await page.locator('#timer-test-question').evaluate(el => el.remove());
+    await page.locator('#timer.znx-topbar-timer').waitFor({state:'detached'});
+
+    await page.route(origin + '/module?tab=history', route => route.fulfill({
+        contentType:'text/html;charset=utf-8',
+        body:html.replace('id="modulePageTabs历史"', 'id="modulePageTabs历史" aria-selected="true"')
+    }));
+    await page.goto(origin + '/module?tab=history');
+    await page.locator('#live2d-widget-script').waitFor({state:'attached'});
+    console.log('Unblocked website response, gated Live2D, on-demand chart retry and scoped countdowns OK');
     await page.close();
 }
 async function verifyMigration(browser) {
@@ -499,6 +765,7 @@ async function verifyMigration(browser) {
         }
     }
     async function xhrUpdate(day,key,periods) {
+        const priorSnapshot = await page.evaluate(() => sessionStorage.getItem('znx-exporter-session'));
         date=[2026,10,day];
         payload=response(key,[.5],.25);
         payload.status.progress_report_info.period_to_progress_change_info=periods;
@@ -511,6 +778,7 @@ async function verifyMigration(browser) {
                 x.send();
             });
         },date);
+        await page.waitForFunction(previous => sessionStorage.getItem('znx-exporter-session') !== previous, priorSnapshot);
         return (await snapshot()).data.status.progress_report_info.period_to_progress_change_info;
     }
     payload.status.progress_report_info.period_to_progress_change_info={
@@ -544,6 +812,7 @@ async function verifyDashboardSubjectRefresh(browser) {
         let active = 'calc';
         let examType = 1;
         let account = 'dashboard-fixture';
+        let overrideProgress;
         await page.route('**/*', route => {
             const url = new URL(route.request().url());
             if (url.href.includes('/echarts@')) return route.fulfill({contentType:'text/javascript',body:chartStub});
@@ -577,8 +846,9 @@ async function verifyDashboardSubjectRefresh(browser) {
                 return route.fulfill({contentType:'text/html;charset=utf-8',body:source});
             }
             if (url.pathname === '/getUserProfileDiagramLast' && payloads[active]) {
-                return route.fulfill({json:{profile:{username:account,examType},
-                    status:{topic_to_detailedProgress:payloads[active]}}});
+                return route.fulfill({json:overrideProgress || {
+                    profile:{username:account,examType}, status:{topic_to_detailedProgress:payloads[active]}
+                }});
             }
             return route.fulfill({status:404,body:''});
         });
@@ -610,13 +880,34 @@ async function verifyDashboardSubjectRefresh(browser) {
         assert.match(await state('probability').innerText(),/待获取/);
 
         const originalCalc = payloads.calc;
+        const cachedAt = await state('calculus').locator('small').innerText();
+        const storedProgress = () => page.evaluate(() => sessionStorage.getItem('znx-exporter-session'));
+        const initialCache = await storedProgress();
+        const waitForFailedRefresh = () => page.waitForFunction(() =>
+            document.querySelector('#znx-dashboard-coverage [role="status"]').textContent.includes('本次未收到'));
         payloads.calc = {};
         await refresh('calculus').click();
-        await page.waitForFunction(() => document.querySelector('#znx-dashboard-coverage [role="status"]').textContent.includes('本次未收到'));
-        assert.match(await state('calculus').innerText(),/已获取/, 'failed active refresh must retain cached data');
+        await waitForFailedRefresh();
+        assert.match(await state('calculus').innerText(),/缓存数据/, 'failed active refresh must identify the retained cache');
+        assert.equal(await state('calculus').locator('small').innerText(),cachedAt);
+        assert.ok((await notice()).includes(cachedAt));
+        assert.match(await notice(),/仍显示.*缓存/);
+        assert.equal(await storedProgress(),initialCache);
+        for (const payload of [
+            {profile:{username:account,examType},status:{topic_to_detailedProgress:payloads.la}},
+            {profile:{username:'unexpected-account',examType},status:{topic_to_detailedProgress:originalCalc}}
+        ]) {
+            overrideProgress = payload;
+            await refresh('calculus').click();
+            await waitForFailedRefresh();
+            assert.equal(await storedProgress(),initialCache,'a rejected candidate must not replace or update the snapshot');
+            assert.match(await state('linear').innerText(),/待获取/);
+        }
+        overrideProgress = undefined;
         payloads.calc = originalCalc;
         await refresh('calculus').click();
         await page.waitForFunction(() => document.querySelector('#znx-dashboard-coverage [role="status"]').textContent.includes('高数数据已刷新'));
+        assert.match(await state('calculus').innerText(),/已获取/);
         assert.equal(new URL(page.url()).search, '');
 
         await refresh('linear').click();
@@ -673,7 +964,8 @@ async function verifyDashboardSubjectRefresh(browser) {
     const browser=await chromium.launch({ channel:process.env.CHROME_CHANNEL||'chrome',headless:true });
     try {
         await require('./training-interaction-regression.cjs').verifyTrainingInteractions(browser);
-        await verifyChartRetry(browser);
+        await verifyBeautifySettings(browser);
+        await verifyStartupAndChartRetry(browser);
         await verifyDashboardSubjectRefresh(browser);
         await verifyVersionBadge(browser);
         await verifyMigration(browser);

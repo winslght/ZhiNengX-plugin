@@ -1,8 +1,6 @@
 # 🗃️ 历史版本归档索引 (Archive Index)
 
-> **定位**：已发布版本的历史快照目录 —— 只用于追溯与回滚比对，**不参与任何安装链接**。
-
-本目录保存**已发布版本的历史快照**，仅用于追溯与回滚比对，**不参与任何安装链接**。
+本目录保存独立版脚本快照及第三方原型，用于历史追溯。合并版发行文件见 [GitHub Releases](https://github.com/winslght/ZhiNengX-plugin/releases)。目录文件的存在仅表示有归档副本。
 
 ---
 
@@ -24,15 +22,15 @@
 | v7.0 ~ v7.4.1 | `beautifier/zhinengx_beautifier_v7.0.user.js`、`v7.1`、`v7.2`、`v7.3.1`、`v7.3.2`、`v7.3.3`、`v7.4.0`、`v7.4.1` |
 | v8.0.0 ~ v8.4.1 | `beautifier/zhinengx_beautifier_v8.0.0.user.js`、`v8.0.1`、`v8.0.2`、`v8.1.0`、`v8.2.0`、`v8.2.1`、`v8.3.0`、`v8.3.1`、`v8.3.2`、`v8.3.3`、`v8.4.0`、`v8.4.1` |
 
-> 更早的 v1.0 ~ v4.0 以及各分支中间的 dev / beta 版本，只存在于 Git 历史与 [`VERSION_HISTORY_AND_RATINGS.md`](../docs/VERSION_HISTORY_AND_RATINGS.md) 中；本目录只保存**正式封版**快照。
+> 此目录最早的 Beautifier 文件名为 v4.1。`zhinengx_beautifier_v8.0.0.user.js` 的脚本头为 `8.5.0`，追溯 8.0.0 发行时使用 [v8.0.0 标签](https://github.com/winslght/ZhiNengX-plugin/tree/v8.0.0)。其他早期线索见[版本档案](../docs/VERSION_HISTORY_AND_RATINGS.md)。
 
 ## 📊 Exporter 版本索引
 
 | 版本 | 文件 |
 | :--- | :--- |
-| v11.0 | `exporter/zhinengx_exporter_v11.0.user.js` |
+| 11.0.1 | [`exporter/zhinengx_exporter_v11.0.user.js`](exporter/zhinengx_exporter_v11.0.user.js)，历史文件名沿用 `v11.0` |
 
-> Exporter v1.0 ~ v10.x 未做逐版归档，仅存在于 Git 历史中。
+> 此目录的独立导出脚本目前仅有上述文件。
 
 ## 🧩 第三方原型归档
 
@@ -52,4 +50,4 @@
 | `beautifier/developer_panel/zhinengx_beautifier_dev_panel.user.js` | 与 `v7.4.1` 内容逐字节一致 | 同上；开发者面板发行版见 `archive-dev-panel` 分支 |
 | `beautifier/zhinengx_beautifier_v8.5.0.user.js` | 实为 `v8.0.0` 的副本（文件名与内容不符） | `zhinengx_beautifier_v8.0.0.user.js` |
 
-> ⚠️ 注意：`v8.5.0` **没有任何可信归档**。若后续需要追溯该版本，请从对应分支或 Git 历史中获取，不要沿用旧文件名。
+> ⚠️ 注意：两个旧文件名指向同一历史副本的说法见上方旧整理记录。保留文件的脚本头为 `8.5.0`。追溯发行源码时优先核对 [v8.0.0 标签](https://github.com/winslght/ZhiNengX-plugin/tree/v8.0.0)和 [v8.5.0 标签](https://github.com/winslght/ZhiNengX-plugin/tree/v8.5.0)。
