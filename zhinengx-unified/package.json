@@ -1,0 +1,18 @@
+{
+  "name": "zhinengx-unified",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "test": "npm run build && npm run test:built",
+    "test:built": "node regression.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.2"
+  }
+}

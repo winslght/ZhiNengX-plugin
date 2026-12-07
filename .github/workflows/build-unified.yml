@@ -1,0 +1,82 @@
+name: Build Unified userscript
+
+on:
+  push:
+    branches: [develop, beta, main]
+    paths:
+      - 'zhinengx-unified/**'
+      - 'dev_resources/copy-solution-test.html'
+      - '.github/workflows/*-unified.yml'
+  pull_request:
+    branches: [develop, beta, main]
+    paths:
+      - 'zhinengx-unified/**'
+      - 'dev_resources/copy-solution-test.html'
+      - '.github/workflows/*-unified.yml'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Build channel (beta from beta, stable from main)'
+        type: choice
+        options: [dev, beta, stable]
+        default: dev
+      version:
+        description: 'Required for beta and stable'
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: zhinengx-unified
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    env:
+      BUILD_CHANNEL: ${{ inputs.channel || 'dev' }}
+      BUILD_VERSION: ${{ inputs.version }}
+      CHROME_CHANNEL: chromium
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: zhinengx-unified/.node-version
+          cache: npm
+          cache-dependency-path: zhinengx-unified/package-lock.json
+      - run: npm ci
+      - name: Build single userscript
+        id: bundle
+        shell: bash
+        run: |
+          channel="$BUILD_CHANNEL"
+          version="$BUILD_VERSION"
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            push:refs/heads/beta) channel=beta ;;
+            push:refs/heads/main) channel=stable ;;
+          esac
+          if [[ "$GITHUB_EVENT_NAME" == push && "$channel" != dev ]]; then
+            version=$(awk '/^\/\/ @version / {print $3; exit}' ZhiNengX.user.js)
+          fi
+          case "$channel:$GITHUB_REF" in
+            dev:*) npm run build ;;
+            beta:refs/heads/beta|stable:refs/heads/main)
+              npm run build -- --channel "$channel" --version "$version" ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$GITHUB_EVENT_NAME" == push && "$channel" != dev ]]; then
+            cmp ZhiNengX.user.js dist/ZhiNengX.user.js
+          fi
+          node --check dist/ZhiNengX.user.js
+          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run test:built
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ZhiNengX-${{ steps.bundle.outputs.channel }}
+          path: zhinengx-unified/dist/ZhiNengX.user.js
+          if-no-files-found: error

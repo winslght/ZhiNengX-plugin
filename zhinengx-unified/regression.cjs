@@ -3,13 +3,20 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { chromium } = require('playwright-core');
+const { bundleFixture } = require('./browser-fixture.cjs');
 
 const root = path.join(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const baseline = file => execFileSync('git', ['show', 'ab81e2b:' + file], { cwd: root, encoding: 'utf8' });
 const beauty = baseline('zhinengx-beautifier/zhinengx_beautifier.user.js');
 const exporter = baseline('zhinengx-exporter/zhinengx_exporter.user.js');
-const unified = read('zhinengx-unified/ZhiNengX.user.js');
+const unified = read('zhinengx-unified/dist/ZhiNengX.user.js');
+const copyModule = bundleFixture(`
+    import { setupQuestionTools } from './src/site/question-tools.js';
+    import { createProblemCopy } from './src/features/problem-copy.js';
+    setupQuestionTools(createProblemCopy());
+`);
+const devBuild = require('./dev-build.json');
 const fixtureText = name => read('zhinengx-unified/fixtures/' + name);
 const profile = JSON.parse(fixtureText('profile.json'));
 const fixture = read('dev_resources/copy-solution-test.html');
@@ -18,10 +25,6 @@ const html = '<div id="root"><div class="MuiTabs-flexContainer"><button id="modu
 const outputs = {};
 
 async function verifySiblingFigures(browser) {
-    const start = unified.indexOf('function setupCopyProblemHandler()');
-    const end = unified.indexOf('// ==========================================', start);
-    const shared = unified.slice(unified.indexOf('function isDarkModeActive'), unified.indexOf('function onDomReady'));
-    const copyModule = shared + '\n' + unified.slice(start, end) + '\nsetupCopyProblemHandler();';
     const page = await browser.newPage();
     await page.route('**/*', route => {
         const url = route.request().url();
@@ -105,18 +108,19 @@ async function verifySiblingFigures(browser) {
 }
 
 async function verifyVersionBadge(browser) {
-    const devBuild = unified.match(/const DEV_BUILD = \{ version: '([^']+)', modifiedAt: '([^']+)' \};/);
-    const releaseSource = devBuild ? unified.replace(devBuild[0], 'const DEV_BUILD = null;') : unified;
+    const { buildUserscript } = await import('./build.mjs');
+    const { outputFiles: [release] } = await buildUserscript({ channel: 'beta', version: '10.0.1-beta.1' });
+    const { outputFiles: [development] } = await buildUserscript();
     const cases = [
-        { source: unified, script: undefined },
-        { source: unified, script: { name: '知能行考研数学-增强插件', version: '10.0.0-beta.2' } },
-        { source: releaseSource, script: { name: '[DEV] 知能行本地调试', version: '10.0.0-dev.1.1' } },
+        { source: development.text, script: undefined },
+        { source: development.text, script: { name: '知能行考研数学-增强插件', version: '10.0.0-beta.2' } },
+        { source: release.text, script: { name: '[DEV] 知能行本地调试', version: '10.0.0-dev.1.1' } },
+        {
+            source: development.text,
+            script: { name: '[DEV] 知能行合体助手（本地调试）', version: '8.4.1-dev.1.5' },
+            badge: [devBuild.version, devBuild.modifiedAt]
+        }
     ];
-    if (devBuild) cases.push({
-        source: unified,
-        script: { name: '[DEV] 知能行合体助手（本地调试）', version: '8.4.1-dev.1.5' },
-        badge: [devBuild[1], devBuild[2]],
-    });
 
     const page = await browser.newPage();
     await page.route('**/*', route => route.request().url() === origin + '/' ?
@@ -266,14 +270,14 @@ async function run(browser, variant) {
     await context.close();
 
     // Use the repository's full copy-module fixture in isolation, including its modal/error paths.
-    const moduleSource = combined ? unified : beauty;
-    const start = moduleSource.indexOf('function setupCopyProblemHandler()');
-    const end = moduleSource.indexOf('// ==========================================',start);
-    const shared = combined ? unified.slice(unified.indexOf('function isDarkModeActive'),unified.indexOf('function onDomReady')) :
-        beauty.slice(beauty.indexOf('function isDarkModeActive'),beauty.indexOf('// ===',beauty.indexOf('function isDarkModeActive')));
+    const start = beauty.indexOf('function setupCopyProblemHandler()');
+    const end = beauty.indexOf('// ==========================================',start);
+    const darkModeStart = beauty.indexOf('function isDarkModeActive');
+    const shared = beauty.slice(darkModeStart, beauty.indexOf('// ===', darkModeStart));
+    const body = combined ? copyModule : shared + '\n' + beauty.slice(start, end) + '\nsetupCopyProblemHandler();';
     const cp = await browser.newPage();
     await cp.route('**/*',r=>r.fulfill(r.request().url().endsWith('/copy-module.js') ?
-        {contentType:'text/javascript',body:shared+'\n'+moduleSource.slice(start,end)+'\nsetupCopyProblemHandler();'} :
+        {contentType:'text/javascript',body} :
         {contentType:'text/html;charset=utf-8',body:fixture}));
     for (const dark of [false,true]) {
         await cp.goto(origin);
@@ -526,7 +530,14 @@ async function verifyBeautifySettings(browser) {
         await success.click();
         assert.deepEqual(await feedback(),{contexts:1,sounds:[.1,.1,.5],confettiCalls:1});
         assert.deepEqual(await state(),{showWaifu:false,showWallpaper:false,showConfetti:false,playSound:true});
-        console.log('Beautify settings migration, narrow/dark dialog, native focus, independent effects and single CDN request OK');
+        await page.evaluate(() => {
+            document.body.insertAdjacentHTML('beforeend',
+                '<div id="waifu" style="bottom:0"><div id="waifu-tool"><button id="waifu-tool-quit">关闭</button></div></div>');
+            document.getElementById('waifu-tool-quit').click();
+        });
+        await page.waitForFunction(() => document.getElementById('waifu').style.display === 'none');
+        assert.equal((await state()).showWaifu,false,'a late widget must still close when the setting is already disabled');
+        console.log('Beautify settings, narrow/dark dialog, native focus, independent feedback and late widget dismissal OK');
     } finally {
         releaseDownload?.();
         await page.close();
@@ -789,6 +800,7 @@ async function verifyDashboardSubjectRefresh(browser) {
         let active = 'calc';
         let examType = 1;
         let account = 'dashboard-fixture';
+        let overrideProgress;
         await page.route('**/*', route => {
             const url = new URL(route.request().url());
             if (url.href.includes('/echarts@')) return route.fulfill({contentType:'text/javascript',body:chartStub});
@@ -822,8 +834,9 @@ async function verifyDashboardSubjectRefresh(browser) {
                 return route.fulfill({contentType:'text/html;charset=utf-8',body:source});
             }
             if (url.pathname === '/getUserProfileDiagramLast' && payloads[active]) {
-                return route.fulfill({json:{profile:{username:account,examType},
-                    status:{topic_to_detailedProgress:payloads[active]}}});
+                return route.fulfill({json:overrideProgress || {
+                    profile:{username:account,examType}, status:{topic_to_detailedProgress:payloads[active]}
+                }});
             }
             return route.fulfill({status:404,body:''});
         });
@@ -855,13 +868,34 @@ async function verifyDashboardSubjectRefresh(browser) {
         assert.match(await state('probability').innerText(),/待获取/);
 
         const originalCalc = payloads.calc;
+        const cachedAt = await state('calculus').locator('small').innerText();
+        const storedProgress = () => page.evaluate(() => sessionStorage.getItem('znx-exporter-session'));
+        const initialCache = await storedProgress();
+        const waitForFailedRefresh = () => page.waitForFunction(() =>
+            document.querySelector('#znx-dashboard-coverage [role="status"]').textContent.includes('本次未收到'));
         payloads.calc = {};
         await refresh('calculus').click();
-        await page.waitForFunction(() => document.querySelector('#znx-dashboard-coverage [role="status"]').textContent.includes('本次未收到'));
-        assert.match(await state('calculus').innerText(),/已获取/, 'failed active refresh must retain cached data');
+        await waitForFailedRefresh();
+        assert.match(await state('calculus').innerText(),/缓存数据/, 'failed active refresh must identify the retained cache');
+        assert.equal(await state('calculus').locator('small').innerText(),cachedAt);
+        assert.ok((await notice()).includes(cachedAt));
+        assert.match(await notice(),/仍显示.*缓存/);
+        assert.equal(await storedProgress(),initialCache);
+        for (const payload of [
+            {profile:{username:account,examType},status:{topic_to_detailedProgress:payloads.la}},
+            {profile:{username:'unexpected-account',examType},status:{topic_to_detailedProgress:originalCalc}}
+        ]) {
+            overrideProgress = payload;
+            await refresh('calculus').click();
+            await waitForFailedRefresh();
+            assert.equal(await storedProgress(),initialCache,'a rejected candidate must not replace or update the snapshot');
+            assert.match(await state('linear').innerText(),/待获取/);
+        }
+        overrideProgress = undefined;
         payloads.calc = originalCalc;
         await refresh('calculus').click();
         await page.waitForFunction(() => document.querySelector('#znx-dashboard-coverage [role="status"]').textContent.includes('高数数据已刷新'));
+        assert.match(await state('calculus').innerText(),/已获取/);
         assert.equal(new URL(page.url()).search, '');
 
         await refresh('linear').click();

@@ -1,22 +1,23 @@
-const fs = require('node:fs');
-const path = require('node:path');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
-const source = fs.readFileSync(path.join(__dirname, 'ZhiNengX.user.js'), 'utf8');
-const keyboard = source.slice(source.indexOf('        function isVisibleElement('), source.indexOf('        // 9. 做题模式感应器'));
-const css = source.slice(source.indexOf('        function generateBaseCSS('), source.indexOf('        function initCSS('));
-const markers = source.slice(source.indexOf('        function markTrainingTaskSurfaces('), source.indexOf('        function markFinishTestDialog('));
-const testModule = `const isDarkModeActive = () => document.documentElement.hasAttribute('data-darkreader-scheme');
-${css}
-${markers}
-${keyboard}
-function refreshTrainingStyles() {
+const { bundleFixture } = require('./browser-fixture.cjs');
+const shortcuts = `
+    import { setupKeyboardShortcutsHandler } from './src/features/shortcuts.js';
+    setupKeyboardShortcutsHandler();
+`;
+const keyboard = bundleFixture(shortcuts);
+const testModule = bundleFixture(`
+import { generateBaseCSS } from './src/features/glass-theme.js';
+import { markTrainingTaskSurfaces } from './src/site/training.js';
+${shortcuts}
+window.refreshTrainingStyles = () => {
     markTrainingTaskSurfaces();
     let style = document.getElementById('test-glass-style');
     if (!style) { style = document.createElement('style'); style.id = 'test-glass-style'; document.head.append(style); }
     style.textContent = generateBaseCSS();
-}
-refreshTrainingStyles(); KeyboardManager.init();`;
+};
+window.refreshTrainingStyles();
+`);
 
 async function verifyTrainingInteractions(browser) {
     const page = await browser.newPage();
@@ -288,7 +289,7 @@ async function verifyQuestionEnter(page) {
             if (event.target.dataset.hit) hits.push(event.target.dataset.hit);
         });
     });
-    await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+    await page.addScriptTag({content:keyboard});
     const hits = () => page.evaluate(() => [...window.hits]);
     await page.keyboard.press('Enter');
     assert.deepEqual(await hits(),['submit'],'owned submit outranks outside ID and stale sibling footer');
@@ -378,7 +379,7 @@ async function verifySolutionEnterHandoff(page) {
             dialog.querySelector('h2').focus();
         };
     });
-    await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+    await page.addScriptTag({content:keyboard});
     const actions = () => page.evaluate(() => [...solutionActions]);
     const opener = page.locator('#solutionButton');
     const dialog = page.getByRole('dialog');
@@ -492,7 +493,7 @@ async function verifyEnterFlowAndHints(browser) {
         });
         const close = page.getByRole('button',{name:'关闭',exact:true});
         const originalCloseWidth = await close.evaluate(button => button.getBoundingClientRect().width);
-        await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+        await page.addScriptTag({content:keyboard});
         function hintAt(key, selector) {
             return page.waitForFunction(({ key, selector, softKeys }) => {
                 const target = document.querySelector(selector);
@@ -570,7 +571,7 @@ async function verifyEnterFlowAndHints(browser) {
     try {
         await mobile.setContent('<meta name="viewport" content="width=device-width"><div id="root"><div class="jumbotron">' +
             '<div name="ProblemItemElement">题目</div><input id="answer"><button id="checkAnswerButton">提交答案</button></div></div>');
-        await mobile.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+        await mobile.addScriptTag({content:keyboard});
         assert.equal(await mobile.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches),false);
         assert.equal(await mobile.locator('#znx-key-hints').count(),0,'touch-only mobile does not show shortcut hints');
         assert.equal(await mobile.locator('[data-znx-enter-hint]').count(),0);
@@ -602,7 +603,7 @@ async function verifyHomeEnter(browser) {
         const showHint = () => page.waitForFunction(() => !!document.querySelector('#home-action[data-znx-enter-hint]'));
         const noHint = () => page.waitForFunction(() => !document.querySelector('[data-znx-enter-hint]'));
         const hits = () => page.evaluate(() => [...window.hits]);
-        await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+        await page.addScriptTag({content:keyboard});
         await showHint();
         assert.equal(await main.innerText(),'进入测试');
         assert.equal(await main.evaluate(button => getComputedStyle(button,'::after').textTransform),'none');
@@ -648,7 +649,7 @@ async function verifyHomeEnter(browser) {
         await showHint();
 
         await page.goto(base + '/exam');
-        await page.addScriptTag({content:keyboard + '\nKeyboardManager.init();'});
+        await page.addScriptTag({content:keyboard});
         await page.waitForFunction(() => !!document.getElementById('znx-key-hints-style'));
         await noHint();
     } finally {

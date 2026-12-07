@@ -1,0 +1,98 @@
+name: Release Unified userscript
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-unified-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: zhinengx-unified
+    env:
+      CHROME_CHANNEL: chromium
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: zhinengx-unified/.node-version
+          cache: npm
+          cache-dependency-path: zhinengx-unified/package-lock.json
+      - run: npm ci
+      - name: Rebuild and verify the sealed userscript
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*$ ]]; then
+            channel=beta
+            branch=beta
+          elif [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            channel=stable
+            branch=main
+          else
+            exit 1
+          fi
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$branch"
+          npm run build -- --channel "$channel" --version "$version"
+          cmp ZhiNengX.user.js dist/ZhiNengX.user.js
+          node --check dist/ZhiNengX.user.js
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run test:built
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verified-userscript
+          path: zhinengx-unified/dist/ZhiNengX.user.js
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: verified-userscript
+      - name: Publish verified asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          flags=()
+          prerelease=false
+          if [[ "$tag" == *-beta.* ]]; then
+            flags+=(--prerelease)
+            prerelease=true
+          fi
+          if ! release=$(gh release view "$tag" --json isDraft,isPrerelease,assets); then
+            gh release create "$tag" ZhiNengX.user.js --verify-tag --draft "${flags[@]}" \
+              --title "$tag" --notes "[更新日志](${GITHUB_SERVER_URL}/${GH_REPO}/blob/${tag}/CHANGELOG.md)"
+            release=$(gh release view "$tag" --json isDraft,isPrerelease,assets)
+          fi
+          jq -e --argjson prerelease "$prerelease" '.isPrerelease == $prerelease' <<< "$release"
+          if jq -e 'any(.assets[]; .name == "ZhiNengX.user.js")' <<< "$release"; then
+            existing=$(mktemp -d)
+            gh release download "$tag" --dir "$existing" --pattern ZhiNengX.user.js
+            cmp ZhiNengX.user.js "$existing/ZhiNengX.user.js"
+          else
+            jq -e '.isDraft' <<< "$release"
+            gh release upload "$tag" ZhiNengX.user.js
+          fi
+          if jq -e '.isDraft' <<< "$release"; then
+            gh release edit "$tag" --draft=false
+          fi

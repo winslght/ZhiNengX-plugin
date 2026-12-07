@@ -1,31 +1,37 @@
 # 知能行考研数学助手 · 脚本说明
 
-入口为 `ZhiNengX.user.js`，包含训练与做题辅助、题目复盘、备考倒计时和学习分析。开发记录为 `10.0.0-dev.4.14`（底栏显示源码版本）。
+源码入口是 [`src/index.js`](src/index.js)，安装产物是 `dist/ZhiNengX.user.js`。本地开发版本与保存时间记录在 [`dev-build.json`](dev-build.json)。
 
 在 `develop` 开发、在 `beta` 公测、在 `main` 发正式版。[快照工具](../dev_resources/snapshots/README.md)独立用于开发与验证。
 
 ## 安装、启用和回退
 
-1. 在此目录运行 `node serve.cjs`，再用 Tampermonkey 打开 [本机安装入口](http://127.0.0.1:18767/ZhiNengX.user.js)。服务仅监听本机，可用 Ctrl+C 关闭。
+1. 在此目录执行 `npm ci` 和 `npm run build`，再运行 `node serve.cjs`，用 Tampermonkey 打开 [本机安装入口](http://127.0.0.1:18767/ZhiNengX.user.js)。服务仅监听本机，可用 Ctrl+C 关闭。
 2. 从旧脚本升级时，启用当前脚本后停用旧的美化、导出和调试条目，再刷新知能行。在原浏览器和站点继续使用已有美化设置和卡片位置。
-   本地源码沿用旧美化的安装标识，安装预览可能提示替换旧脚本或降级。可用独立的浏览器配置验证。
+   开发产物的安装名以 `[DEV]` 开头。在同一个浏览器配置中调试时，先停用已装的其他知能行脚本，避免重复监听和按钮。
 3. 可直接点击「导出报告」。若提示某科资料尚未获取，从数据大屏切到该科并刷新。
 4. 回退时停用当前脚本，重新启用原来的美化和导出脚本，再刷新页面。
 
 ## 本地调试与回归
 
-修改单文件后，重新打开本机安装入口，确认安装并刷新模块页。需要保存即刷新时，可在油猴另建 DEV 存根，沿用交付文件的两个 `@match`、`@run-at document-start` 和 `@grant none`，用 `@require file:///.../zhinengx-unified/ZhiNengX.user.js` 指向本地绝对路径。开启扩展的「允许访问文件网址」，仅启用该存根进行调试。调试存根的 `@name` 以 `[DEV]` 开头，开发版底栏会显示源码版本和保存时间。首屏时序验收使用直接安装。
+运行 `npm run watch` 后按 [调试存根说明](../docs/DEVELOPMENT_WORKFLOW.md)配置 `@require file://`，指向 `dist/ZhiNengX.user.js`。保存模块后刷新网页。首屏时序验收使用本机入口直接安装产物。
 
-`startExporter()` 在 HTTPS 页面启动时注册 fetch 和 XHR 监听。`onDomReady()` 安排两个模块各自的界面初始化。`mountBeautifier()` 保留美化功能自身的事件与设置。`copyText()` 统一提供原生剪贴板、隐藏文本框兼容复制、手动复制弹窗。
+`src/features/` 按功能存放模块。`src/site/` 维护训练页面识别、题卡工具栏和深色模式适配，`src/shared/` 提供设置、剪贴板和 DOM 就绪工具。学习进度在 HTTPS 页面同步注册 Fetch/XHR 监听，导出报告和图表读取同一份快照。可选装饰沿用首屏之后的启动时机。
 
-用 Node.js、Git、本机 Chrome 和 Playwright Core 运行 `node regression.cjs`。可用 `NODE_PATH` 指向包含 playwright-core 的 node_modules。本机 PowerShell 可在此目录执行：
+用 `.node-version` 指定的 Node.js、本机 Chrome 和包含基线提交 `ab81e2b` 的完整 Git 检出运行回归：
 
 ```powershell
-$env:NODE_PATH = "$env:USERPROFILE/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules"
-node regression.cjs
+npm ci
+npm test
 ```
 
-在包含基线提交 `ab81e2b` 的完整 Git 检出中，从 `zhinengx-unified` 目录执行上述命令。测试输入为仓库内的 `fixtures/choice.html`、`fixtures/blank.html`、`fixtures/profile.json` 和 `dev_resources/copy-solution-test.html`。两版读取同一组合成题卡和进度数据。Chrome 使用临时配置，页面请求由测试拦截，退出码 0 表示整套通过。
+整包回归读取 `dist/ZhiNengX.user.js`，局部回归直接打包对应模块。浏览器使用临时配置和仓库夹具。若要测试已经生成的 Beta 或正式版，先在 `dist` 生成对应渠道文件，再执行 `npm run test:built`。
+
+## 10.0.1-dev.1.1 · 功能模块与单文件构建
+
+- **优化**　复制、快捷键、主题、壁纸、音效、彩带、看板娘、倒计时、导出和大屏等独立维护，GitHub Actions 统一构建成一个安装文件。
+- **修复**　保留大屏切科刷新修复。收到目标科目的新响应才显示已刷新，失败时注明仍在使用的缓存与时间。
+- **已知问题**　暂无已知问题。真实知能行账号、Tampermonkey 与 Violentmonkey 的原位自动升级留待公测验证。
 
 ## 10.0.0-dev.4.14 · 美化设置与反馈开关
 

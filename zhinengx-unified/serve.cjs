@@ -10,7 +10,7 @@ http.createServer(async (request, response) => {
         return;
     }
     try {
-        const source = await fs.readFile(path.join(__dirname, file));
+        const source = await fs.readFile(path.join(__dirname, 'dist', file));
         response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' }).end(source);
     } catch {
         response.writeHead(500).end('Cannot read userscript');
