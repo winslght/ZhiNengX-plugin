@@ -6,8 +6,7 @@
 // @author       winslght
 // @license      MIT
 // @icon         https://raw.githubusercontent.com/winslght/ZhiNengX-plugin/main/icon.png
-// @match        *://*.bestzixue.com/*
-// @match        *://*.zhinengxing.com/*
+// @match        https://app.bestzixue.com/*
 // @grant        none
 // ==/UserScript==
 

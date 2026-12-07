@@ -20,7 +20,7 @@
 
 1. 先安装 [Tampermonkey](https://www.tampermonkey.net/)（Violentmonkey 亦可）。
 2. 点击上表链接完成安装。
-3. 打开知能行官网（`app.bestzixue.com` 或 `zhinengxing.com`）即可生效。
+3. 打开知能行数学（`https://app.bestzixue.com/`）即可生效。
 
 > 此独立脚本的版本以对应安装文件的 `@version` 为准。两个渠道**请只启用其一**，同时启用会重复注入界面。
 

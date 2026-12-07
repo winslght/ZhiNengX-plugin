@@ -19,8 +19,7 @@ npm run watch
 // @name         [DEV] 知能行合并版本地调试
 // @namespace    http://tampermonkey.net/
 // @version      1
-// @match        *://*.bestzixue.com/*
-// @match        *://*.zhinengxing.com/*
+// @match        https://app.bestzixue.com/*
 // @run-at       document-start
 // @grant        none
 // @require      file:///path/to/ZhiNengX/zhinengx-unified/dist/ZhiNengX.user.js

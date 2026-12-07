@@ -27,8 +27,7 @@ function userscriptHeader(channel, version) {
         ['author', 'winslght'],
         ['license', 'MIT'],
         ['icon', `${raw}/main/icon.png`],
-        ['match', '*://*.bestzixue.com/*'],
-        ['match', '*://*.zhinengxing.com/*'],
+        ['match', 'https://app.bestzixue.com/*'],
         ['run-at', 'document-start'],
         ['grant', 'none']
     ];
