@@ -522,6 +522,11 @@ const KeyboardManager = {
             clearExtendedChoice();
             return;
         }
+        if (document.activeElement?.closest('#znx-scratchpad') ||
+            document.querySelector('#znx-scratchpad[data-mode="full"]')) {
+            clearExtendedChoice();
+            return;
+        }
         const dialogs = getOpenDialogs();
         if (extendedChoice) {
             const pending = extendedChoice;

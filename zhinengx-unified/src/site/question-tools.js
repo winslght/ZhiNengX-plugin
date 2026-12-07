@@ -7,6 +7,19 @@ const TOOLBAR_STYLES = `
         box-sizing: border-box !important;
     }
 
+    #znx-problem-tools-bar[data-znx-scratchpad-tools] {
+        display: flex !important;
+        flex-wrap: nowrap !important;
+        justify-content: flex-end !important;
+        margin-inline-start: auto !important;
+        margin-inline-end: 0 !important;
+    }
+    #znx-scratchpad-btn {
+        height: 32px !important;
+        align-items: center !important;
+        justify-content: center !important;
+        white-space: nowrap !important;
+    }
     @media (max-width: 600px) {
         #znx-problem-tools-bar {
             width: 100% !important;
@@ -24,6 +37,24 @@ const TOOLBAR_STYLES = `
             max-width: 100% !important;
             font-size: 11px !important;
             padding: 4px 6px !important;
+        }
+        #znx-problem-tools-bar[data-znx-scratchpad-tools] > button,
+        #znx-problem-tools-bar[data-znx-scratchpad-tools] > #znx-doing-countdown-wrapper {
+            flex: 0 1 auto !important;
+            min-width: 0 !important;
+        }
+        #znx-problem-tools-bar[data-znx-scratchpad-tools] > button {
+            padding-inline: 6px !important;
+            white-space: nowrap !important;
+        }
+        #znx-problem-tools-bar[data-znx-scratchpad-tools] > #znx-doing-countdown-wrapper {
+            --znx-countdown-min-width: 0px;
+            --znx-countdown-width: 100%;
+            --znx-countdown-expanded-width: min(250px, calc(100vw - 96px));
+            --znx-countdown-expanded-left: auto;
+            --znx-countdown-expanded-right: 0;
+            flex: 1 1 128px !important;
+            max-width: 168px !important;
         }
     }
 `;
@@ -78,7 +109,7 @@ function makeToolBar() {
     return toolsBar;
 }
 
-export function setupQuestionTools({ createCopyButton, updateSolutionCopyButtons, createCountdownCapsule }) {
+export function setupQuestionTools({ createCopyButton, updateSolutionCopyButtons, createCountdownCapsule, scratchpad }) {
     const style = document.createElement('style');
     style.id = 'znx-question-tools-style';
     style.textContent = TOOLBAR_STYLES;
@@ -99,6 +130,7 @@ export function setupQuestionTools({ createCopyButton, updateSolutionCopyButtons
         const isDoing = document.documentElement.classList.contains('znx-doing-questions');
         const problemCard = isDoing ? getProblemToolCard() : null;
         if (!problemCard) {
+            if (toolsBar) scratchpad?.attach(null);
             removeToolBar();
             return;
         }
@@ -116,9 +148,23 @@ export function setupQuestionTools({ createCopyButton, updateSolutionCopyButtons
             toolsBar.appendChild(countdown.element);
             countdown.update();
         }
+        let scratchpadButton;
+        if (scratchpad) {
+            toolsBar.setAttribute('data-znx-scratchpad-tools', '');
+            scratchpadButton = document.createElement('button');
+            scratchpadButton.id = 'znx-scratchpad-btn';
+            scratchpadButton.type = 'button';
+            scratchpadButton.textContent = '草稿纸';
+            scratchpadButton.style.cssText = getQuestionToolCapsuleStyle();
+            scratchpadButton.setAttribute('aria-controls', 'znx-scratchpad');
+            scratchpadButton.setAttribute('aria-expanded', 'false');
+            scratchpadButton.addEventListener('click', scratchpad.toggle);
+            toolsBar.append(scratchpadButton);
+        }
         const targetHeader = problemCard.querySelector('div[class*="_3r5idY"]') ||
             problemCard.firstElementChild || problemCard;
         targetHeader.insertBefore(toolsBar, targetHeader.firstChild);
+        if (scratchpadButton) scratchpad.attach(problemCard, scratchpadButton);
     }
 
     function scheduleUpdate() {

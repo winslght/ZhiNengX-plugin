@@ -964,6 +964,7 @@ async function verifyDashboardSubjectRefresh(browser) {
     const browser=await chromium.launch({ channel:process.env.CHROME_CHANNEL||'chrome',headless:true });
     try {
         await require('./training-interaction-regression.cjs').verifyTrainingInteractions(browser);
+        await require('./scratchpad-regression.cjs').verifyScratchpad(browser, unified);
         await verifyBeautifySettings(browser);
         await verifyStartupAndChartRetry(browser);
         await verifyDashboardSubjectRefresh(browser);

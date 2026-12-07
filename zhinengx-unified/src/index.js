@@ -12,6 +12,7 @@ import { mountWallpaper } from './features/wallpaper.js';
 import { mountLive2D } from './features/live2d.js';
 import { mountSettingsPanel } from './features/settings-panel.js';
 import { createProblemCopy } from './features/problem-copy.js';
+import { createScratchpad } from './features/scratchpad/index.js';
 import { setupKeyboardShortcutsHandler } from './features/shortcuts.js';
 import { createCountdownCapsule, injectTimeManager } from './features/exam-countdown.js';
 import { setupTopBarTimerEnhancer } from './features/question-timer.js';
@@ -50,7 +51,7 @@ onDomReady(() => {
     setupKeyboardShortcutsHandler();
     setupQuestionModeObserver(setupTopBarTimerEnhancer());
     setupJumbotronFeedbackObserver();
-    setupQuestionTools({ ...createProblemCopy(), createCountdownCapsule });
+    setupQuestionTools({ ...createProblemCopy(), createCountdownCapsule, scratchpad: createScratchpad() });
 
     const installedScript = typeof GM_info === 'undefined' ? undefined : GM_info?.script;
     if (DEV_BUILD && /^\[DEV\](?:\s|$)/i.test(installedScript?.name || '')) {

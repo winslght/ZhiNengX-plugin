@@ -1,6 +1,7 @@
 import { isDarkModeActive } from '../site/appearance.js';
 import { getQuestionToolCapsuleStyle } from '../site/question-tools.js';
 import { copyText } from '../shared/clipboard.js';
+import { cloneWithSiblingFigures, getQuestionStem, PROBLEM_FIGURE_SELECTOR, STEM_CONTENT_SELECTOR } from '../site/question-content.js';
 
 const SOLUTION_COPY_STYLES = `
     [data-znx-copy-solution-control] {
@@ -70,8 +71,6 @@ export function createProblemCopy() {
 
     const BUTTON_ID = 'znx-copy-problem-btn';
     const OPTION_CONTENT_SELECTOR = '._1k3mGSmTcEeUJoNkx42TGU';
-    const STEM_CONTENT_SELECTOR = '._2oaHGiIP00g_4hrsNR2dgf';
-    const PROBLEM_FIGURE_SELECTOR = 'img._3EMvmkiprk0UoW2U8dG3fS';
     const SOLUTION_FIGURE_SELECTOR = 'img._3LMsr70yfivIOpoSftZdZM, img._1XNy9q34kL_KYN7_z2MPmp';
 
     const showToast = (message, isError = false) => {
@@ -201,22 +200,11 @@ export function createProblemCopy() {
         return sources;
     };
 
-    const withSiblingFigures = (content, figureSelector) => {
-        const group = document.createElement('div');
-        const siblings = content.parentElement ? Array.from(content.parentElement.children) : [content];
-        siblings.forEach(node => {
-            if (node === content || (node.matches(figureSelector) && node.getAttribute('src')?.trim())) {
-                group.appendChild(node.cloneNode(true));
-            }
-        });
-        return group;
-    };
-
     const getTrainingOptionContent = (label) => {
         const content = label.querySelector(OPTION_CONTENT_SELECTOR);
         if (!content) throw new Error('未找到选项正文');
         // 站点在正文旁渲染可选配图，无 src 的并列 img 是正常占位。
-        return withSiblingFigures(content, PROBLEM_FIGURE_SELECTOR);
+        return cloneWithSiblingFigures(content, PROBLEM_FIGURE_SELECTOR);
     };
 
     const extractPureProblemMarkdown = (problemContainerEl) => {
@@ -227,14 +215,11 @@ export function createProblemCopy() {
         }
 
         // 题干正文与配图并列，只组合正向识别的题图，不收集收藏等控件。
-        const stemEl = problemContainerEl.querySelector(STEM_CONTENT_SELECTOR) ||
-                       problemContainerEl.querySelector('div[name="ProblemItemElement"]') ||
-                       problemContainerEl.querySelector('div[class*="_3saCwwTEZwjVS61OHwIkcP"]') ||
-                       problemContainerEl.querySelector('div[class*="ProblemItem"]');
+        const stemEl = getQuestionStem(problemContainerEl);
 
         const trainingOptions = { training: true, mathJaxTex: readMathJaxTex() };
         const stemContent = stemEl?.matches(STEM_CONTENT_SELECTOR)
-            ? withSiblingFigures(stemEl, PROBLEM_FIGURE_SELECTOR) : stemEl || problemContainerEl;
+            ? cloneWithSiblingFigures(stemEl, PROBLEM_FIGURE_SELECTOR) : stemEl || problemContainerEl;
         const stemText = extractContentMarkdown(stemContent, trainingOptions);
 
         // 2. 正向靶向定位【选择题选项 DOM】按物理 Y 轴位置升序排列
@@ -441,7 +426,7 @@ export function createProblemCopy() {
                 }
                 try {
                     const questionText = extractContentMarkdown(question);
-                    const solutionText = extractContentMarkdown(withSiblingFigures(solution, SOLUTION_FIGURE_SELECTOR));
+                    const solutionText = extractContentMarkdown(cloneWithSiblingFigures(solution, SOLUTION_FIGURE_SELECTOR));
                     if (!questionText || !solutionText) {
                         showToast('题目或解析内容为空，请等待加载完成', true);
                         return;

@@ -291,9 +291,10 @@ export function createCountdownCapsule() {
             capsuleEl.style.setProperty('position', 'absolute', 'important');
             capsuleEl.style.setProperty('top', '0', 'important');
             capsuleEl.style.setProperty('left', '0', 'important');
+            capsuleEl.style.removeProperty('right');
             capsuleEl.style.setProperty('z-index', '99', 'important');
             capsuleEl.style.setProperty('transform-origin', 'top left', 'important');
-            capsuleEl.style.setProperty('width', '176px', 'important');
+            capsuleEl.style.setProperty('width', 'var(--znx-countdown-width, 176px)', 'important');
             capsuleEl.style.setProperty('height', '32px', 'important');
             capsuleEl.style.setProperty('min-height', '32px', 'important');
             capsuleEl.style.setProperty('padding', '4px 10px', 'important');
@@ -319,10 +320,11 @@ export function createCountdownCapsule() {
             // 2. 就地形变放大态 (向右下方直接对角线弹性展开，提升至 z-index 99999)
             capsuleEl.style.setProperty('position', 'absolute', 'important');
             capsuleEl.style.setProperty('top', '0', 'important');
-            capsuleEl.style.setProperty('left', '0', 'important');
+            capsuleEl.style.setProperty('left', 'var(--znx-countdown-expanded-left, 0)', 'important');
+            capsuleEl.style.setProperty('right', 'var(--znx-countdown-expanded-right, auto)', 'important');
             capsuleEl.style.setProperty('z-index', '99999', 'important');
             capsuleEl.style.setProperty('transform-origin', 'top left', 'important');
-            capsuleEl.style.setProperty('width', '250px', 'important');
+            capsuleEl.style.setProperty('width', 'var(--znx-countdown-expanded-width, 250px)', 'important');
             capsuleEl.style.setProperty('min-height', '215px', 'important');
             capsuleEl.style.setProperty('height', 'auto', 'important');
             capsuleEl.style.setProperty('padding', '16px', 'important');
@@ -391,7 +393,7 @@ export function createCountdownCapsule() {
     timerWrapper.id = 'znx-doing-countdown-wrapper';
     timerWrapper.style.cssText = `
         position: relative !important;
-        min-width: 168px !important;
+        min-width: var(--znx-countdown-min-width, 168px) !important;
         height: 32px !important;
         flex: 1 1 auto !important;
         max-width: 100% !important;
